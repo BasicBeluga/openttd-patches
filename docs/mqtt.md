@@ -22,7 +22,8 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 |---|---|---|
 | `<prefix>/out/status` | out | `online` / `offline` (retained; `offline` is the last will) |
 | `<prefix>/out/gamescript` | out | JSON sent by the GameScript with `GSAdmin.Send()` |
-| `<prefix>/out/cmd` | out | every executed command: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame` |
+| `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
+| `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
 | `<prefix>/out/chat` | out | chat messages |
 | `<prefix>/out/client/join`, `client/quit` | out | client connects and disconnects |
 | `<prefix>/out/company/new`, `company/remove` | out | company lifecycle |
@@ -66,3 +67,21 @@ class MqttEcho extends GSController {
 
     mosquitto_sub -v -t 'openttd/#' &
     mosquitto_pub -t openttd/in/gamescript -m '{"ping":1}'
+
+## Test harness: AI players on a sample map
+
+`mqtt-test/` contains everything to repeat the test:
+
+- `ai/BusTestAI`: a minimal original test AI that runs bus services inside towns
+  (stops, depot, buses, adding buses to busy lines).
+- `game/MqttEcho`: the echo GameScript above.
+- `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
+- `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
+  the bridge, starts the AIs, records all MQTT traffic to `mqtt-test/out/mqtt.log`,
+  saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`).
+- `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
+  Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
+
+The server runs at normal speed: one game month is about one real minute.
+AIs from BaNaNaS can be used too (`start_ai <name>`), but the content service needs
+TCP port 3978, which the cloud environment's HTTPS-only proxy cannot carry.

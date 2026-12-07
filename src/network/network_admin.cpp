@@ -1184,8 +1184,61 @@ void ServerNetworkAdminSocketHandler::WelcomeAll()
  * Send (push) updates to the admin network as they have registered for these updates.
  * @param freq the frequency to be processed.
  */
+/** Publish a snapshot of every company's economy to the MQTT bridge. */
+static void MqttPublishMonthlyEconomy()
+{
+	if (!NetworkMqttIsActive()) return;
+
+	NetworkCompanyStatsArray stats = NetworkGetCompanyStats();
+	nlohmann::json companies = nlohmann::json::array();
+	for (const Company *c : Company::Iterate()) {
+		const auto &s = stats[c->index];
+		Money profit_ytd = -std::reduce(std::begin(c->yearly_expenses[0]), std::end(c->yearly_expenses[0]));
+		companies.push_back({
+			{"company", c->index.base()},
+			{"name", GetString(STR_COMPANY_NAME, c->index)},
+			{"is_ai", c->is_ai},
+			{"money", static_cast<int64_t>(c->money)},
+			{"loan", static_cast<int64_t>(c->current_loan)},
+			{"profit_ytd", static_cast<int64_t>(profit_ytd)},
+			{"income_quarter", static_cast<int64_t>(c->cur_economy.income)},
+			{"expenses_quarter", static_cast<int64_t>(c->cur_economy.expenses)},
+			{"delivered_cargo_quarter", static_cast<int64_t>(c->cur_economy.delivered_cargo.GetSum<OverflowSafeInt64>())},
+			{"company_value", static_cast<int64_t>(c->old_economy[0].company_value)},
+			{"last_quarter", {
+				{"income", static_cast<int64_t>(c->old_economy[0].income)},
+				{"expenses", static_cast<int64_t>(c->old_economy[0].expenses)},
+				{"delivered_cargo", static_cast<int64_t>(c->old_economy[0].delivered_cargo.GetSum<OverflowSafeInt64>())},
+				{"performance", c->old_economy[0].performance_history},
+			}},
+			{"vehicles", {
+				{"train", s.num_vehicle[NetworkVehicleType::Train]},
+				{"truck", s.num_vehicle[NetworkVehicleType::Truck]},
+				{"bus", s.num_vehicle[NetworkVehicleType::Bus]},
+				{"aircraft", s.num_vehicle[NetworkVehicleType::Aircraft]},
+				{"ship", s.num_vehicle[NetworkVehicleType::Ship]},
+			}},
+			{"stations", {
+				{"train", s.num_station[NetworkVehicleType::Train]},
+				{"truck", s.num_station[NetworkVehicleType::Truck]},
+				{"bus", s.num_station[NetworkVehicleType::Bus]},
+				{"aircraft", s.num_station[NetworkVehicleType::Aircraft]},
+				{"ship", s.num_station[NetworkVehicleType::Ship]},
+			}},
+		});
+	}
+
+	MqttPublishJson("economy/monthly", {
+		{"year", CalTime::CurYear().base()},
+		{"month", CalTime::CurMonth() + 1},
+		{"companies", std::move(companies)},
+	});
+}
+
 void NetworkAdminUpdate(AdminUpdateFrequency freq)
 {
+	if (freq == AdminUpdateFrequency::Monthly) MqttPublishMonthlyEconomy();
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		for (AdminUpdateType i : EnumRange(AdminUpdateType::End)) {
 			if (as->update_frequency[i].Test(freq)) {
