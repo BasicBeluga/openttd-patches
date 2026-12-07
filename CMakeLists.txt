@@ -124,6 +124,7 @@ if(WIN32 OR EMSCRIPTEN)
 else()
     # All other targets use libcurl.
     find_package(CURL)
+    find_package(Mosquitto)
 endif()
 
 if(NOT OPTION_DEDICATED)
@@ -388,6 +389,7 @@ link_package(ZSTD TARGET ZSTD::ZSTD RECOMMENDED)
 
 if(NOT WIN32 AND NOT EMSCRIPTEN)
     link_package(CURL ENCOURAGED)
+    link_package(Mosquitto)
     target_link_libraries(openttd_lib ${CMAKE_DL_LIBS})
 endif()
 

@@ -1,0 +1,34 @@
+/*
+ * This file is part of OpenTTD.
+ * OpenTTD is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 2.
+ * OpenTTD is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details. You should have received a copy of the GNU General Public License along with OpenTTD. If not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0>.
+ */
+
+/** @file network_mqtt.h Experimental MQTT bridge: pushes server events to an MQTT broker and accepts inbound messages. */
+
+#ifndef NETWORK_MQTT_H
+#define NETWORK_MQTT_H
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+/*
+ * Topic layout, relative to the configured prefix (default "openttd"):
+ *   <prefix>/out/status      "online" / "offline" (retained, offline is the last will)
+ *   <prefix>/out/<event>     JSON event published by the server (gamescript, cmd, chat, company/new, client/join, ...)
+ *   <prefix>/in/gamescript   JSON delivered to the GameScript as an admin port event (GSEventAdminPort)
+ *   <prefix>/in/console      console command executed on the server (only when explicitly allowed)
+ */
+
+bool NetworkMqttIsAvailable();
+bool NetworkMqttIsActive();
+bool NetworkMqttConnect(std::string_view host, uint16_t port, std::string_view prefix);
+void NetworkMqttDisconnect();
+void NetworkMqttSetAllowConsole(bool allow);
+void NetworkMqttPrintStatus();
+void NetworkMqttPublish(std::string_view subtopic, std::string_view payload, bool retain = false);
+void NetworkMqttLoop();
+
+#endif /* NETWORK_MQTT_H */

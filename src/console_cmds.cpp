@@ -84,6 +84,7 @@
 
 #if defined(WITH_ZLIB)
 #include "network/network_content.h"
+#include "network/network_mqtt.h"
 #endif /* WITH_ZLIB */
 
 #include "table/strings.h"
@@ -1013,6 +1014,60 @@ static bool ConRcon(std::span<std::string_view> argv)
 		NetworkClientSendRcon(argv[1], argv[2]);
 	}
 	return true;
+}
+
+static bool ConMqtt(std::span<std::string_view> argv)
+{
+	if (argv.size() < 2) {
+		IConsolePrint(CC_HELP, "Experimental MQTT bridge. Usage:");
+		IConsolePrint(CC_HELP, "  'mqtt connect <host> [<port>] [<topic prefix>]': connect to a broker (default port 1883, prefix 'openttd').");
+		IConsolePrint(CC_HELP, "  'mqtt disconnect', 'mqtt status'.");
+		IConsolePrint(CC_HELP, "  'mqtt allow_console on|off': allow <prefix>/in/console to run console commands (off by default; anyone who can publish to the broker gets full server control).");
+		IConsolePrint(CC_HELP, "  'mqtt publish <subtopic> <payload>': publish to <prefix>/out/<subtopic>.");
+		return true;
+	}
+
+	std::string_view sub = argv[1];
+	if (sub == "connect") {
+		if (argv.size() < 3) return false;
+		uint16_t port = 1883;
+		if (argv.size() >= 4) {
+			auto p = ParseType<uint16_t>(argv[3]);
+			if (!p.has_value() || *p == 0) {
+				IConsolePrint(CC_ERROR, "Invalid port '{}'.", argv[3]);
+				return true;
+			}
+			port = *p;
+		}
+		std::string_view prefix = argv.size() >= 5 ? argv[4] : "openttd";
+		NetworkMqttConnect(argv[2], port, prefix);
+		return true;
+	}
+	if (sub == "disconnect") {
+		NetworkMqttDisconnect();
+		return true;
+	}
+	if (sub == "status") {
+		NetworkMqttPrintStatus();
+		return true;
+	}
+	if (sub == "allow_console") {
+		if (argv.size() < 3) return false;
+		bool allow = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
+		NetworkMqttSetAllowConsole(allow);
+		IConsolePrint(CC_INFO, "MQTT: inbound console commands {}.", allow ? "allowed" : "disabled");
+		return true;
+	}
+	if (sub == "publish") {
+		if (argv.size() < 4) return false;
+		if (!NetworkMqttIsActive()) {
+			IConsolePrint(CC_ERROR, "MQTT: not connected.");
+			return true;
+		}
+		NetworkMqttPublish(argv[2], argv[3]);
+		return true;
+	}
+	return false;
 }
 
 static bool ConSettingsAccess(std::span<std::string_view> argv)
@@ -4548,6 +4603,7 @@ void IConsoleStdLibRegister()
 	IConsole::AliasRegister("info",                  "server_info");
 	IConsole::CmdRegister("reconnect",               ConNetworkReconnect, ConHookClientOnly);
 	IConsole::CmdRegister("rcon",                    ConRcon,             ConHookNeedNetwork);
+	IConsole::CmdRegister("mqtt",                    ConMqtt,             ConHookServerOnly);
 	IConsole::CmdRegister("settings_access",         ConSettingsAccess,   ConHookNeedNetwork);
 
 	IConsole::CmdRegister("join",                    ConJoinCompany,      ConHookNeedNonDedicatedOrNoNetwork);
