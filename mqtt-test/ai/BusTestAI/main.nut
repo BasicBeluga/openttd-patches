@@ -36,11 +36,15 @@ function BusTestAI::Start()
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 
 	while (true) {
-		this.engine = this.PickEngine();
-		if (this.engine != null && this.lines.len() < 12 && AICompany.GetBankBalance(AICompany.COMPANY_SELF) > 15000) {
-			this.ServeNewTown();
+		try {
+			this.engine = this.PickEngine();
+			if (this.engine != null && this.lines.len() < 12 && AICompany.GetBankBalance(AICompany.COMPANY_SELF) > 15000) {
+				this.ServeNewTown();
+			}
+			this.GrowLines();
+		} catch (e) {
+			AILog.Error("Loop error: " + e);
 		}
-		this.GrowLines();
 		this.Sleep(74 * 3);
 	}
 }
@@ -77,7 +81,12 @@ function BusTestAI::ServeNewTown()
 	towns.Valuate(AITown.GetPopulation);
 	towns.KeepAboveValue(300);
 	foreach (t, _ in this.used_towns) towns.RemoveItem(t);
-	if (towns.IsEmpty()) return;
+	if (towns.IsEmpty()) {
+		/* All towns tried: allow retrying the unserved ones. */
+		this.used_towns = {};
+		foreach (line in this.lines) this.used_towns[AITile.GetClosestTown(line.a)] <- true;
+		return;
+	}
 	/* Random-ish choice so several instances spread over the map. */
 	towns.Valuate(AIBase.RandItem);
 	local town = towns.Begin();
@@ -110,7 +119,10 @@ function BusTestAI::ServeNewTown()
 	}
 	if (a == null) { AILog.Info(AITown.GetName(town) + ": no stop pair"); return; }
 
-	if (!AIRoad.BuildDriveThroughRoadStation(a.tile, a.tile + a.axis, AIRoad.ROADVEHTYPE_BUS, AIStation.STATION_NEW)) return;
+	if (!AIRoad.BuildDriveThroughRoadStation(a.tile, a.tile + a.axis, AIRoad.ROADVEHTYPE_BUS, AIStation.STATION_NEW)) {
+		AILog.Warning(AITown.GetName(town) + ": stop failed: " + AIError.GetLastErrorString());
+		return;
+	}
 	if (!AIRoad.BuildDriveThroughRoadStation(b.tile, b.tile + b.axis, AIRoad.ROADVEHTYPE_BUS, AIStation.STATION_NEW)) {
 		AIRoad.RemoveRoadStation(a.tile);
 		return;

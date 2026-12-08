@@ -22,8 +22,10 @@ print("\nCommands (top 15):")
 for c, n in cmds.most_common(15):
     print(f"  {n:6d}  {c}")
 print("\nCommands per company id:", dict(sorted(cmds_by_company.items())))
-print("\nMonthly economy snapshots:")
-for m in monthly:
+print(f"\nMonthly economy snapshots: {len(monthly)} (showing each January and the last)")
+for i, m in enumerate(monthly):
+    if m["month"] != 1 and i != len(monthly) - 1:
+        continue
     print(f"  {m['year']}-{m['month']:02d}")
     for c in m["companies"]:
         v = c["vehicles"]

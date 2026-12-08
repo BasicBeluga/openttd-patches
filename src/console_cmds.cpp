@@ -1016,6 +1016,33 @@ static bool ConRcon(std::span<std::string_view> argv)
 	return true;
 }
 
+static bool ConGameSpeed(std::span<std::string_view> argv)
+{
+	extern uint16_t _game_speed;
+	if (argv.empty()) {
+		IConsolePrint(CC_HELP, "Set the server's game speed, as a percentage of normal speed. Usage: 'game_speed [<percent>]'.");
+		IConsolePrint(CC_HELP, "0 runs as fast as possible. Intended for test servers: connected clients may not keep up.");
+		return true;
+	}
+
+	if (argv.size() == 1) {
+		IConsolePrint(CC_INFO, "Game speed: {}", _game_speed == 0 ? std::string("unlimited") : fmt::format("{}%", _game_speed));
+		return true;
+	}
+
+	auto speed = ParseType<uint16_t>(argv[1]);
+	if (!speed.has_value() || (*speed != 0 && *speed < 10)) {
+		IConsolePrint(CC_ERROR, "Invalid speed '{}': use 0 (unlimited) or a percentage of at least 10.", argv[1]);
+		return true;
+	}
+	_game_speed = *speed;
+	IConsolePrint(CC_INFO, "Game speed set to {}.", _game_speed == 0 ? std::string("unlimited") : fmt::format("{}%", _game_speed));
+	if (_game_speed != 100 && NetworkClientInfo::GetNumItems() > 1) {
+		IConsolePrint(CC_WARNING, "Clients are connected; they may fall behind and be disconnected.");
+	}
+	return true;
+}
+
 static bool ConMqtt(std::span<std::string_view> argv)
 {
 	if (argv.size() < 2) {
@@ -4604,6 +4631,7 @@ void IConsoleStdLibRegister()
 	IConsole::CmdRegister("reconnect",               ConNetworkReconnect, ConHookClientOnly);
 	IConsole::CmdRegister("rcon",                    ConRcon,             ConHookNeedNetwork);
 	IConsole::CmdRegister("mqtt",                    ConMqtt,             ConHookServerOnly);
+	IConsole::CmdRegister("game_speed",              ConGameSpeed,        ConHookServerOnly);
 	IConsole::CmdRegister("settings_access",         ConSettingsAccess,   ConHookNeedNetwork);
 
 	IConsole::CmdRegister("join",                    ConJoinCompany,      ConHookNeedNonDedicatedOrNoNetwork);

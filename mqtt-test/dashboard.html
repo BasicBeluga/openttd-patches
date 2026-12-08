@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenTTD MQTT dashboard</title>
+<!--
+  Live dashboard for the OpenTTD MQTT bridge (see docs/mqtt.md).
+  Live: connects to the broker over MQTT-over-WebSockets (mqtt-test/mosquitto.conf listens on 9001).
+        Options can also be given in the URL: dashboard.html?url=ws://host:9001&prefix=openttd
+  Replay: load an mqtt.log written by run.sh ('mosquitto_sub -v' format).
+  Charts are plain SVG; the MQTT client (mqtt.js, MIT) is loaded from a CDN only when connecting.
+-->
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10);
+  --good: #0aac23;
+  --critical: #dc3c3d;
+  --warning: #fbb315;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--page); color: var(--text-primary);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: 20px 24px 40px;
+}
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 16px; }
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+.sub { color: var(--text-secondary); font-size: 12px; margin: 0 0 8px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+#url { width: 220px; } #prefix { width: 90px; }
+button, .filebtn { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+button:hover, .filebtn:hover { border-color: var(--axis); }
+.filebtn input { display: none; }
+.pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); }
+.pill.good .dot { background: var(--good); } .pill.bad .dot { background: var(--critical); } .pill.wait .dot { background: var(--warning); }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .label { color: var(--text-secondary); font-size: 12px; }
+.tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+.card { position: relative; min-width: 0; }
+.card.wide { grid-column: 1 / -1; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); margin: 0 0 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
+.empty { color: var(--text-secondary); font-size: 13px; padding: 40px 0; text-align: center; }
+.tooltip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; z-index: 5; min-width: 150px; }
+.tooltip .t { font-weight: 600; margin-bottom: 4px; }
+.tooltip .r { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.tooltip .r .n { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.tooltip .r .v { font-variant-numeric: tabular-nums; }
+.feedctl { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+#feed { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+#feed li { display: flex; gap: 8px; border-top: 1px solid var(--grid); padding: 3px 0; }
+#feed .k { color: var(--text-secondary); flex: none; width: 150px; white-space: nowrap; }
+#feed .m { white-space: pre-wrap; word-break: break-word; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 8px; border-top: 1px solid var(--grid); }
+th { color: var(--text-secondary); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; }
+.muted { color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>OpenTTD MQTT dashboard</h1>
+    <span id="status" class="pill"><span class="dot"></span><span id="statustext">Not connected</span></span>
+    <div class="controls">
+      <input id="url" type="text" value="ws://localhost:9001" aria-label="Broker WebSocket URL">
+      <input id="prefix" type="text" value="openttd" aria-label="Topic prefix">
+      <button id="connect">Connect</button>
+      <label class="filebtn">Load mqtt.log<input id="file" type="file" accept=".log,.txt"></label>
+      <button id="reset" title="Clear all data">Clear</button>
+    </div>
+  </header>
+
+  <section class="tiles" aria-label="Summary">
+    <div class="tile"><div class="label">Game date</div><div class="value" id="k-date">–</div></div>
+    <div class="tile"><div class="label">Active companies</div><div class="value" id="k-companies">–</div></div>
+    <div class="tile"><div class="label">Vehicles</div><div class="value" id="k-vehicles">–</div></div>
+    <div class="tile"><div class="label">Total company money</div><div class="value" id="k-money">–</div></div>
+    <div class="tile"><div class="label">Commands seen</div><div class="value" id="k-cmds">–</div></div>
+  </section>
+
+  <section class="grid">
+    <div class="card"><h2>Money</h2><p class="sub">Bank balance per company at each month start</p><div class="legend" id="lg-money"></div><div id="ch-money"></div></div>
+    <div class="card"><h2>Vehicles</h2><p class="sub">All vehicle types per company</p><div class="legend" id="lg-vehicles"></div><div id="ch-vehicles"></div></div>
+    <div class="card"><h2>Income, last quarter</h2><p class="sub">Income of the most recently completed quarter</p><div class="legend" id="lg-income"></div><div id="ch-income"></div></div>
+    <div class="card"><h2>Commands by type</h2><p class="sub">Top 10 of every command sent for execution (<code>out/cmd</code>)</p><div id="ch-cmds"></div></div>
+    <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table"></div></div>
+    <div class="card wide">
+      <h2>Event feed</h2><p class="sub">Newest first, last 200 events</p>
+      <div class="feedctl" id="feedctl"></div>
+      <ul id="feed"></ul>
+    </div>
+  </section>
+  <div class="tooltip" id="tip" role="tooltip"></div>
+</div>
+
+<script>
+'use strict';
+const SERIES = 8;
+const FEED_MAX = 200, SNAP_MAX = 2400;
+const FEED_KINDS = { cmd: 'Commands', company: 'Companies', client: 'Clients', chat: 'Chat', gamescript: 'GameScript', console: 'Console', in: 'Sent to server', other: 'Other' };
+const feedShow = { cmd: false, company: true, client: true, chat: true, gamescript: true, console: true, in: true, other: true };
+const REMOVE_REASON = ['manual removal', 'auto-cleaned', 'bankrupt', 'merged'];
+
+let state;
+function resetState() {
+  state = { status: null, snapshots: [], companies: new Map(), cmdCounts: new Map(), cmdTotal: 0, feed: [], date: null };
+}
+resetState();
+
+const $ = id => document.getElementById(id);
+const css = name => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(name).trim();
+const colorVar = id => `var(--series-${(id % SERIES) + 1})`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function compact(v) {
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(1).replace(/\.0$/, '') + 'B';
+  if (a >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (a >= 1e3) return (v / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'k';
+  return String(Math.round(v));
+}
+const full = v => Math.round(v).toLocaleString();
+const companyName = id => (state.companies.get(id) || {}).name || `Company #${id}`;
+
+/* ---------- message handling ---------- */
+function addFeed(kind, text) {
+  state.feed.unshift({ kind, text, date: state.date });
+  if (state.feed.length > FEED_MAX * 4) state.feed.length = FEED_MAX * 4;
+}
+
+function handle(topic, payload) {
+  const m = /\/(out|in)\/(.+)$/.exec(topic);
+  if (!m) return;
+  const [, dir, sub] = m;
+  let j = null;
+  if (payload.startsWith('{') || payload.startsWith('[')) { try { j = JSON.parse(payload); } catch (e) { j = null; } }
+
+  if (dir === 'in') { addFeed('in', `${sub}: ${payload}`); return; }
+
+  switch (sub) {
+    case 'status':
+      state.status = payload;
+      break;
+    case 'economy/monthly': {
+      if (!j) break;
+      state.date = `${j.year}-${String(j.month).padStart(2, '0')}`;
+      for (const c of j.companies) {
+        const prev = state.companies.get(c.company) || {};
+        state.companies.set(c.company, { ...prev, name: c.name, is_ai: c.is_ai, removed: false });
+      }
+      state.snapshots.push({ label: state.date, year: j.year, month: j.month, companies: j.companies });
+      if (state.snapshots.length > SNAP_MAX) state.snapshots.shift();
+      break;
+    }
+    case 'cmd':
+      if (!j) break;
+      state.cmdTotal++;
+      state.cmdCounts.set(j.cmd, (state.cmdCounts.get(j.cmd) || 0) + 1);
+      addFeed('cmd', `${companyName(j.company)}: ${j.cmd}${j.tile ? ` at ${j.x},${j.y}` : ''}`);
+      break;
+    case 'company/new':
+      if (!j) break;
+      state.companies.set(j.company, { ...(state.companies.get(j.company) || {}), is_ai: j.is_ai, removed: false });
+      addFeed('company', `Company #${j.company} founded${j.is_ai ? ' (AI)' : ''}`);
+      break;
+    case 'company/remove':
+      if (!j) break;
+      addFeed('company', `${companyName(j.company)} removed: ${REMOVE_REASON[j.reason] || 'reason ' + j.reason}`);
+      if (state.companies.has(j.company)) state.companies.get(j.company).removed = true;
+      break;
+    case 'client/join': if (j) addFeed('client', `Client ${j.client_id} joined: ${j.name}`); break;
+    case 'client/quit': if (j) addFeed('client', `Client ${j.client_id} left`); break;
+    case 'chat': if (j) addFeed('chat', `Client ${j.client_id}: ${j.message}`); break;
+    case 'gamescript': addFeed('gamescript', payload); break;
+    case 'console': addFeed('console', payload); break;
+    default: addFeed('other', `${sub}: ${payload}`);
+  }
+  scheduleRender();
+}
+
+/* ---------- live connection ---------- */
+let client = null;
+function setStatus(cls, text) {
+  $('status').className = 'pill ' + cls;
+  $('statustext').textContent = text;
+}
+function loadMqttLib() {
+  if (window.mqtt) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://unpkg.com/mqtt@5/dist/mqtt.min.js';
+    s.onload = resolve; s.onerror = () => reject(new Error('could not load mqtt.js'));
+    document.head.appendChild(s);
+  });
+}
+async function connect() {
+  if (client) { client.end(true); client = null; $('connect').textContent = 'Connect'; setStatus('', 'Disconnected'); return; }
+  const url = $('url').value.trim(), prefix = $('prefix').value.trim() || 'openttd';
+  setStatus('wait', 'Connecting…');
+  try { await loadMqttLib(); } catch (e) { setStatus('bad', e.message); return; }
+  client = window.mqtt.connect(url, { reconnectPeriod: 2000 });
+  $('connect').textContent = 'Disconnect';
+  client.on('connect', () => { setStatus('good', `Broker connected · server ${state.status || 'status unknown'}`); client.subscribe(`${prefix}/#`); });
+  client.on('reconnect', () => setStatus('wait', 'Reconnecting…'));
+  client.on('error', e => setStatus('bad', 'Error: ' + e.message));
+  client.on('message', (topic, buf) => {
+    handle(topic, new TextDecoder().decode(buf));
+    if (topic.endsWith('/out/status')) setStatus(state.status === 'online' ? 'good' : 'bad', `Broker connected · server ${state.status}`);
+  });
+}
+
+/* ---------- replay ---------- */
+function replay(text) {
+  resetState();
+  for (const line of text.split('\n')) {
+    const i = line.indexOf(' ');
+    if (i > 0) handle(line.slice(0, i), line.slice(i + 1));
+  }
+  setStatus(state.status === 'online' ? 'good' : '', `Replayed log · ${state.snapshots.length} months`);
+  render();
+}
+
+/* ---------- charts ---------- */
+function niceTicks(min, max, count) {
+  if (min === max) { max = min + 1; }
+  const span = max - min, step0 = span / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= step0);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+
+function seriesFor(pick) {
+  const map = new Map();
+  state.snapshots.forEach((s, i) => {
+    for (const c of s.companies) {
+      if (!map.has(c.company)) map.set(c.company, { id: c.company, points: [] });
+      map.get(c.company).points.push({ i, v: pick(c) });
+    }
+  });
+  return [...map.values()].map(s => ({ ...s, name: companyName(s.id) }));
+}
+
+function legend(el, series) {
+  el.innerHTML = series.length < 2 ? '' :
+    series.map(s => `<span><i class="swatch" style="background:${colorVar(s.id)}"></i>${esc(s.name)}</span>`).join('');
+}
+
+function lineChart(host, legendEl, series, fmt) {
+  legend(legendEl, series);
+  const n = state.snapshots.length;
+  if (!n) { host.innerHTML = '<div class="empty">Waiting for monthly economy snapshots…</div>'; return; }
+  const W = Math.max(300, host.clientWidth), H = 220;
+  const labelRoom = series.length <= 4 ? 96 : 12;
+  const m = { l: 48, r: labelRoom, t: 8, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series) for (const p of s.points) { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); }
+  lo = Math.min(lo, 0);
+  const ticks = niceTicks(lo, hi, 4);
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const x = i => m.l + (n === 1 ? iw / 2 : (i / (n - 1)) * iw);
+  const y = v => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
+
+  let g = '';
+  for (const t of ticks) {
+    g += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y(t)}" y2="${y(t)}" stroke="${t === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/>`;
+    g += `<text x="${m.l - 6}" y="${y(t) + 4}" text-anchor="end">${fmt(t)}</text>`;
+  }
+  /* x labels: years at January, thinned to fit */
+  const years = state.snapshots.map((s, i) => ({ s, i })).filter(o => o.s.month === 1);
+  const every = Math.max(1, Math.ceil(years.length / Math.max(1, Math.floor(iw / 56))));
+  years.forEach((o, k) => { if (k % every === 0) g += `<text x="${x(o.i)}" y="${H - 6}" text-anchor="middle">${o.s.year}</text>`; });
+  if (!years.length) g += `<text x="${m.l}" y="${H - 6}">${state.snapshots[0].label}</text><text x="${m.l + iw}" y="${H - 6}" text-anchor="end">${state.snapshots[n - 1].label}</text>`;
+
+  for (const s of series) {
+    const d = s.points.map((p, k) => `${k ? 'L' : 'M'}${x(p.i).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+    g += `<path d="${d}" fill="none" stroke="${colorVar(s.id)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const last = s.points[s.points.length - 1];
+    if (last.i < n - 1) g += `<circle cx="${x(last.i)}" cy="${y(last.v)}" r="4" fill="${colorVar(s.id)}" stroke="var(--surface-1)" stroke-width="2"><title>${esc(s.name)} ended ${state.snapshots[last.i].label}</title></circle>`;
+  }
+  /* direct end labels for up to 4 series, nudged apart */
+  if (series.length <= 4) {
+    /* Only series still running get an end label; ended ones keep their end dot and the legend. */
+    const ends = series.map(s => { const p = s.points[s.points.length - 1]; return { s, p, ly: y(p.v) }; })
+      .filter(e => e.p.i === n - 1).sort((a, b) => a.ly - b.ly);
+    for (let k = 1; k < ends.length; k++) if (ends[k].ly - ends[k - 1].ly < 14) ends[k].ly = ends[k - 1].ly + 14;
+    for (const e of ends) g += `<text x="${x(e.p.i) + 8}" y="${e.ly + 4}" style="fill:var(--text-primary)">${esc(e.s.name)}</text>`;
+  }
+  g += `<line class="xh" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1" visibility="hidden"/>`;
+  g += `<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Line chart">${g}</svg>`;
+
+  const svg = host.querySelector('svg'), xh = svg.querySelector('.xh'), tip = $('tip');
+  const hit = svg.querySelector('.hit');
+  hit.addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * (W / r.width);
+    const i = Math.max(0, Math.min(n - 1, Math.round(((px - m.l) / iw) * (n - 1))));
+    xh.setAttribute('x1', x(i)); xh.setAttribute('x2', x(i)); xh.setAttribute('visibility', 'visible');
+    const rows = series.map(s => ({ s, p: s.points.find(p => p.i === i) })).filter(o => o.p).sort((a, b) => b.p.v - a.p.v);
+    tip.innerHTML = `<div class="t">${state.snapshots[i].label}</div>` + (rows.length ? rows.map(o =>
+      `<div class="r"><span class="n"><i class="swatch" style="background:${colorVar(o.s.id)}"></i>${esc(o.s.name)}</span><span class="v">${full(o.p.v)}</span></div>`).join('') : '<div class="muted">No companies</div>');
+    showTip(ev);
+  });
+  hit.addEventListener('mouseleave', () => { xh.setAttribute('visibility', 'hidden'); tip.style.display = 'none'; });
+}
+
+function showTip(ev) {
+  const tip = $('tip'), root = document.querySelector('.viz-root').getBoundingClientRect();
+  tip.style.display = 'block';
+  let lx = ev.clientX - root.left + 14, ly = ev.clientY - root.top + 14;
+  if (lx + tip.offsetWidth > root.width - 8) lx = ev.clientX - root.left - tip.offsetWidth - 14;
+  tip.style.left = lx + 'px'; tip.style.top = ly + 'px';
+}
+
+function barChart(host) {
+  const rows = [...state.cmdCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for commands…</div>'; return; }
+  const W = Math.max(300, host.clientWidth), rowH = 22, labelW = 150, valW = 44;
+  const H = rows.length * rowH;
+  const max = rows[0][1], iw = W - labelW - valW;
+  let g = '';
+  rows.forEach(([name, v], k) => {
+    const yy = k * rowH, w = Math.max(2, (v / max) * iw);
+    g += `<g class="bar" data-k="${k}"><rect x="0" y="${yy}" width="${W}" height="${rowH}" fill="transparent"/>`;
+    g += `<text x="${labelW - 8}" y="${yy + 15}" text-anchor="end" style="fill:var(--text-primary)">${esc(name.replace(/^Cmd/, ''))}</text>`;
+    g += `<rect x="${labelW}" y="${yy + 4}" width="${w}" height="${rowH - 8}" rx="4" fill="var(--series-1)"/>`;
+    g += `<text x="${labelW + w + 6}" y="${yy + 15}">${full(v)}</text></g>`;
+  });
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Bar chart of command counts">${g}</svg>`;
+  host.querySelectorAll('.bar').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const [name, v] = rows[+el.dataset.k];
+      $('tip').innerHTML = `<div class="t">${esc(name)}</div><div class="r"><span class="n">Count</span><span class="v">${full(v)}</span></div><div class="r"><span class="n">Share</span><span class="v">${(100 * v / state.cmdTotal).toFixed(1)}%</span></div>`;
+      showTip(ev);
+    });
+    el.addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
+  });
+}
+
+function table() {
+  const last = state.snapshots[state.snapshots.length - 1];
+  if (!last) { $('table').innerHTML = '<div class="empty">No snapshot yet</div>'; return; }
+  $('table-sub').textContent = `Latest monthly snapshot: ${last.label}`;
+  const veh = c => Object.values(c.vehicles).reduce((a, b) => a + b, 0);
+  const st = c => Object.values(c.stations).reduce((a, b) => a + b, 0);
+  $('table').innerHTML = `<table><thead><tr><th>Company</th><th>Money</th><th>Loan</th><th>Profit this year</th><th>Income last quarter</th><th>Company value</th><th>Vehicles</th><th>Stations</th></tr></thead><tbody>` +
+    last.companies.map(c => `<tr><td><i class="swatch" style="background:${colorVar(c.company)}"></i> ${esc(c.name)}${c.is_ai ? ' <span class="muted">AI</span>' : ''}</td><td>${full(c.money)}</td><td>${full(c.loan)}</td><td>${full(c.profit_ytd)}</td><td>${full(c.last_quarter ? c.last_quarter.income : 0)}</td><td>${full(c.company_value)}</td><td>${veh(c)}</td><td>${st(c)}</td></tr>`).join('') +
+    `</tbody></table>`;
+}
+
+function feed() {
+  const items = state.feed.filter(f => feedShow[f.kind]).slice(0, FEED_MAX);
+  $('feed').innerHTML = items.length ? items.map(f => `<li><span class="k">${esc(f.date || '')} ${esc(f.kind)}</span><span class="m">${esc(f.text)}</span></li>`).join('') : '<li class="muted">No events</li>';
+}
+
+function kpis() {
+  const last = state.snapshots[state.snapshots.length - 1];
+  $('k-date').textContent = state.date || '–';
+  const active = [...state.companies.values()].filter(c => !c.removed).length;
+  $('k-companies').textContent = state.companies.size ? active : '–';
+  $('k-vehicles').textContent = last ? full(last.companies.reduce((a, c) => a + Object.values(c.vehicles).reduce((x, y) => x + y, 0), 0)) : '–';
+  $('k-money').textContent = last ? compact(last.companies.reduce((a, c) => a + c.money, 0)) : '–';
+  $('k-cmds').textContent = state.cmdTotal ? full(state.cmdTotal) : '–';
+}
+
+let pending = false;
+function scheduleRender() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; render(); }); } }
+function render() {
+  kpis();
+  lineChart($('ch-money'), $('lg-money'), seriesFor(c => c.money), compact);
+  lineChart($('ch-vehicles'), $('lg-vehicles'), seriesFor(c => Object.values(c.vehicles).reduce((a, b) => a + b, 0)), v => String(v));
+  lineChart($('ch-income'), $('lg-income'), seriesFor(c => c.last_quarter ? c.last_quarter.income : 0), compact);
+  barChart($('ch-cmds'));
+  table();
+  feed();
+}
+
+/* ---------- wiring ---------- */
+$('feedctl').innerHTML = Object.entries(FEED_KINDS).map(([k, label]) =>
+  `<label><input type="checkbox" data-k="${k}" ${feedShow[k] ? 'checked' : ''}> ${label}</label>`).join('');
+$('feedctl').addEventListener('change', ev => { feedShow[ev.target.dataset.k] = ev.target.checked; feed(); });
+$('connect').addEventListener('click', connect);
+$('reset').addEventListener('click', () => { resetState(); render(); });
+$('file').addEventListener('change', ev => { const f = ev.target.files[0]; if (f) f.text().then(replay); });
+window.addEventListener('resize', scheduleRender);
+
+const params = new URLSearchParams(location.search);
+if (params.get('url')) $('url').value = params.get('url');
+if (params.get('prefix')) $('prefix').value = params.get('prefix');
+render();
+if (params.get('connect') === '1') connect();
+/* Hook for tests and embedding: window.ottdReplay(text) */
+window.ottdReplay = replay;
+</script>
+</body>
+</html>

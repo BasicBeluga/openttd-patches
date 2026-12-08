@@ -82,6 +82,38 @@ class MqttEcho extends GSController {
 - `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
   Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
 
-The server runs at normal speed: one game month is about one real minute.
+Options for `run.sh`, as environment variables:
+
+- `SPEED=<percent>`: game speed, sent to the server's `game_speed` console command.
+  `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
+  so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
+  month is about one real minute.
+- `LOAD=<savegame>`: resume a saved map instead of generating one.
+- `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
+- `OTTD_ARGS`: extra arguments for openttd, e.g. `OTTD_ARGS="-d script=4"` to see AI logs.
+
+## Fast-forward: `game_speed`
+
+`game_speed [<percent>]` (server console, server only) sets the game speed: `100` is
+normal, `0` is as fast as possible, other values are percentages (at least 10). It is
+meant for test servers: connected clients may not keep up and can be dropped, and the
+command warns when clients are connected. The setting is not saved, and starting or
+loading a game resets it to 100.
+
+## Dashboard
+
+`mqtt-test/dashboard.html` is a single-file dashboard, opened directly in a browser:
+
+- **Live**: connects to the broker over MQTT-over-WebSockets (`mqtt-test/mosquitto.conf`
+  listens on port 9001, which `run.sh` uses when it starts the broker). Enter the URL and
+  topic prefix and press Connect, or open `dashboard.html?url=ws://host:9001&prefix=openttd&connect=1`.
+  The MQTT client library (mqtt.js, MIT) is loaded from unpkg.com when connecting.
+- **Replay**: "Load mqtt.log" reads a log written by `run.sh`.
+
+It shows the game date, company and vehicle counts, total money and command count;
+charts of money, vehicles and last-quarter income per company over time; command counts
+by type; a table of the latest monthly snapshot; and an event feed with filters.
+Charts are plain SVG, follow light and dark mode, and have hover tooltips.
+The broker config allows anonymous access and is for local testing only.
 AIs from BaNaNaS can be used too (`start_ai <name>`), but the content service needs
 TCP port 3978, which the cloud environment's HTTPS-only proxy cannot carry.
