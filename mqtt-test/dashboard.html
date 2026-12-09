@@ -951,9 +951,24 @@ function geoMap(c, g) {
     out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${satColor(f)}" stroke-width="${(2 + 6 * Math.sqrt(l.capacity / maxCap)) * (sel ? 1.5 : 1)}" stroke-linecap="round" opacity="${ui.hoverLink && !sel ? 0.4 : 0.9}"/>`;
     hits.push({ kind: 'l', l, ax, ay, bx, by });
   }
+  /* Labels: try right, left, above, below; skip one that would overlap (the tooltip still names it). */
+  const boxes = [];
+  const overlaps = b => boxes.some(o => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  for (const x of shown) { const r = 4 + 12 * Math.sqrt(x.waiting / maxWait); boxes.push({ x0: px(x) - r, x1: px(x) + r, y0: py(x) - r, y1: py(x) + r }); }
+  for (const x of [...shown].sort((a, b) => b.waiting - a.waiting)) {
+    const r = 4 + 12 * Math.sqrt(x.waiting / maxWait), w = 6.2 * x.name.length, cx = px(x), cy = py(x);
+    const opts = [[cx + r + 6, cy + 4, 'start'], [cx - r - 6, cy + 4, 'end'], [cx, cy - r - 6, 'middle'], [cx, cy + r + 14, 'middle']];
+    for (const [tx, ty, anchor] of opts) {
+      const x0 = anchor === 'start' ? tx : anchor === 'end' ? tx - w : tx - w / 2;
+      const b = { x0, x1: x0 + w, y0: ty - 11, y1: ty + 3 };
+      if (b.x0 < 0 || b.x1 > W || b.y0 < 0 || b.y1 > H || overlaps(b)) continue;
+      boxes.push(b);
+      out += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" style="fill:var(--text-primary)">${esc(x.name)}</text>`;
+      break;
+    }
+  }
   for (const x of shown) {
-    const r = 4 + 12 * Math.sqrt(x.waiting / maxWait), right = px(x) > W / 2;
-    out += `<text x="${(px(x) + (right ? r + 6 : -r - 6)).toFixed(1)}" y="${(py(x) + 4).toFixed(1)}" text-anchor="${right ? 'start' : 'end'}" style="fill:var(--text-primary)">${esc(x.name)}</text>`;
+    const r = 4 + 12 * Math.sqrt(x.waiting / maxWait);
     out += `<circle cx="${px(x).toFixed(1)}" cy="${py(x).toFixed(1)}" r="${r.toFixed(1)}" fill="${colorVar(x.owner)}" fill-opacity="0.85" stroke="var(--surface-1)" stroke-width="1"/>`;
     hits.push({ kind: 's', s: x, x: px(x), y: py(x), r });
   }

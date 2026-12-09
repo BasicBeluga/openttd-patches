@@ -6,6 +6,7 @@
 # Set TIMETABLE=1 to give the AI companies JGRPP automatic timetables and auto-separation;
 #   company 3 (if present) uses scheduled dispatch instead (DISPATCH_DAYS=<period>, default 30).
 # Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
+# Set RAIL_AI=1 to add a RailTestAI company (passenger rail to a hub, with feeder buses) after the bus AIs.
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -22,7 +23,9 @@ mosquitto_sub -v -t 'openttd/#' > "$OUT/mqtt.log" 2>&1 &
 SUB=$!
 
 FIFO="$OUT/console.fifo"; rm -f "$FIFO"; mkfifo "$FIFO"
-if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; else MAP_ARGS=(-G "$SEED"); fi
+if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; else MAP_ARGS=(-G "$SEED"); fi
+RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
+TOTAL_AI=$((NUM_AI + RAIL))
 "$OPENTTD" -D -x -c "$HERE/test.cfg" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 exec 3>"$FIFO"
@@ -31,20 +34,21 @@ echo "mqtt connect 127.0.0.1 1883 openttd" >&3
 sleep 2
 [ "${VEHICLE_EVENTS:-0}" = "1" ] && echo "mqtt vehicle_events on" >&3
 # Start the AIs while paused, so company settings are in place before they build anything.
-[ "$NUM_AI" -gt 0 ] && echo "pause" >&3 && sleep 1
+[ "$TOTAL_AI" -gt 0 ] && echo "pause" >&3 && sleep 1
 case "${CARGODIST:-symmetric}" in manual) DIST=0;; asymmetric) DIST=1;; symmetric) DIST=2;; *) DIST="$CARGODIST";; esac
 echo "setting linkgraph.distribution_pax $DIST" >&3
 echo "setting linkgraph.distribution_mail $DIST" >&3
 for ((i = 0; i < NUM_AI; i++)); do echo "start_ai BusTestAI" >&3; sleep 1; done
+[ "$RAIL" = "1" ] && echo "start_ai RailTestAI" >&3 && sleep 1
 if [ "${TIMETABLE:-0}" = "1" ]; then
-  for ((i = 1; i <= NUM_AI; i++)); do
+  for ((i = 1; i <= TOTAL_AI; i++)); do
     echo "company_setting $i vehicle.auto_timetable_by_default 1" >&3
     sep=1; [ "$i" = "3" ] && sep=0
     echo "company_setting $i vehicle.auto_separation_by_default $sep" >&3
   done
   sleep 1
 fi
-[ "$NUM_AI" -gt 0 ] && echo "unpause" >&3
+[ "$TOTAL_AI" -gt 0 ] && echo "unpause" >&3
 echo "game_speed ${SPEED:-100}" >&3
 echo "Running for ${DURATION}s..."
 if [ "${TIMETABLE:-0}" = "1" ] && [ "$NUM_AI" -ge 3 ]; then

@@ -137,6 +137,13 @@ class MqttEcho extends GSController {
 
 - `ai/BusTestAI`: a minimal original test AI that runs bus services inside towns
   (stops, depot, buses, adding buses to busy lines).
+- `ai/RailTestAI`: an original test AI for passenger rail with transfers. The largest town
+  becomes a hub; up to three towns 30 to 90 tiles away get a single-track line to it with
+  one train each. All hub platforms are joined into one station, so passengers change
+  trains there, and every rail station gets a feeder bus line to its town centre with the
+  stop joined to the station. Track follows its own A* path search (orthogonal steps, no
+  bridges or tunnels, level crossings over straight roads; a tile that fails to build is
+  avoided and the path searched again). It replaces feeder buses lost at level crossings.
 - `game/MqttEcho`: the echo GameScript above.
 - `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
 - `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
@@ -156,6 +163,9 @@ Options for `run.sh`, as environment variables:
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
 - `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
   (default `symmetric`), set before the AIs start.
+- `RAIL_AI=1`: add a RailTestAI company after the bus AIs. On the sample map (seed 12345)
+  it builds a hub at Brenfingley with lines to Senley, Brenningpool Falls and Mardhattan,
+  giving one 7-station network with transfers.
 - `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
   auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
@@ -199,5 +209,9 @@ charts of money, vehicles and last-quarter income per company over time; command
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
 The broker config allows anonymous access and is for local testing only.
-AIs from BaNaNaS can be used too (`start_ai <name>`), but the content service needs
-TCP port 3978, which the cloud environment's HTTPS-only proxy cannot carry.
+AIs from BaNaNaS can be used too (`start_ai <name>`), but downloading them needs the content
+service on TCP port 3978, which the cloud environment's HTTPS-only proxy cannot carry. The
+BaNaNaS API (`bananas-api.openttd.org`) is reachable for package details, but the download
+mirror only accepts the content ids that the TCP service hands out. On a machine with normal
+internet access, download an AI in the game's online content window, or copy it into
+`mqtt-test/ai/`, where `run.sh` finds it.
