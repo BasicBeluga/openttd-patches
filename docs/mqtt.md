@@ -77,6 +77,32 @@ splits from station to station until the next hop is the station itself gives th
 flow from each origin to each destination; the dashboard's flow matrix does this. With manual distribution there are no planned flows, and `waiting`
 per link is 0 because cargo is not assigned to a next hop.
 
+## Line-guide diagrams: `lines_export.py`
+
+`mqtt-test/lines_export.py <mqtt.log or data.json> --out <folder>` writes one cargodist network
+from a recording as line-guide documents: Markdown with YAML frontmatter, an area for the
+network and a line per route, with each stop's figures (waiting cargo, rating, supply, planned
+flow, the link to the next stop) as its section. It also writes a `track.json` describing the
+network as a level: a segment per link, as long as the straight distance between its stations
+(rail on ballast, road in the street), so strips get running distances and the site an "As built"
+view. The format is the one Lumenburg's line guide uses (`tools/lines/` in that repository),
+whose `build.py` draws them:
+
+```bash
+mqtt-test/lines_export.py mqtt-test/out/mqtt.log --out /tmp/lines
+python3 <lumenburg>/tools/lines/build.py --docs /tmp/lines             # diagrams/*.svg
+python3 <lumenburg>/tools/lines/build.py --docs /tmp/lines --out /tmp/site
+```
+
+That gives a route strip per line (stops, links labelled with monthly use and capacity, a
+buffer at a rail terminus, a turning loop for a bus route, street running for road) and the
+network's schematic overview. Options: `--network` (a link graph id or a station name in it;
+default the network with the most stations), `--cargo` (default `PASS`), `--size` (the
+overview's extent in grid units) and `--tile-metres` (OpenTTD has no real scale, so by
+default a network is scaled to about 280 m across, the size of a Lumenburg level, which keeps
+the site's to-scale view readable). The line guide puts every place at its own point, so a
+station several lines call at is drawn as a point per line, close together, each labelled.
+
 ## Timetables and scheduled dispatch
 
 Arrival and departure events carry the vehicle's lateness against its timetable, so the time
