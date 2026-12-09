@@ -65,11 +65,14 @@ button:hover, .filebtn:hover { border-color: var(--axis); }
 .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); }
 .pill.good .dot { background: var(--good); } .pill.bad .dot { background: var(--critical); } .pill.wait .dot { background: var(--warning); }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
+.tablewrap { overflow-x: auto; }
+th, td { white-space: nowrap; }
+@media (max-width: 600px) { .viz-root { padding: 14px 12px 32px; } .tile .value { font-size: 20px; } #url { width: 100%; } .controls { margin-left: 0; } }
 .tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .tile .label { color: var(--text-secondary); font-size: 12px; }
 .tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 12px; }
 .card { position: relative; min-width: 0; }
 .card.wide { grid-column: 1 / -1; }
 svg { display: block; width: 100%; overflow: visible; }
@@ -122,7 +125,7 @@ th:first-child, td:first-child { text-align: left; }
     <div class="card"><h2>Vehicles</h2><p class="sub">All vehicle types per company</p><div class="legend" id="lg-vehicles"></div><div id="ch-vehicles"></div></div>
     <div class="card"><h2>Income, last quarter</h2><p class="sub">Income of the most recently completed quarter</p><div class="legend" id="lg-income"></div><div id="ch-income"></div></div>
     <div class="card"><h2>Commands by type</h2><p class="sub">Top 10 of every command sent for execution (<code>out/cmd</code>)</p><div id="ch-cmds"></div></div>
-    <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table"></div></div>
+    <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table" class="tablewrap"></div></div>
     <div class="card wide">
       <h2>Event feed</h2><p class="sub">Newest first, last 200 events</p>
       <div class="feedctl" id="feedctl"></div>
@@ -290,8 +293,10 @@ function lineChart(host, legendEl, series, fmt) {
   legend(legendEl, series);
   const n = state.snapshots.length;
   if (!n) { host.innerHTML = '<div class="empty">Waiting for monthly economy snapshots…</div>'; return; }
-  const W = Math.max(300, host.clientWidth), H = 220;
-  const labelRoom = series.length <= 4 ? 96 : 12;
+  const W = Math.max(260, host.clientWidth), H = 220;
+  /* Direct end labels for up to 4 series when there is room; the legend always names them. */
+  const endLabels = series.length <= 4 && W >= 480;
+  const labelRoom = endLabels ? 96 : 12;
   const m = { l: 48, r: labelRoom, t: 8, b: 24 };
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
   let lo = Infinity, hi = -Infinity;
@@ -320,7 +325,7 @@ function lineChart(host, legendEl, series, fmt) {
     if (last.i < n - 1) g += `<circle cx="${x(last.i)}" cy="${y(last.v)}" r="4" fill="${colorVar(s.id)}" stroke="var(--surface-1)" stroke-width="2"><title>${esc(s.name)} ended ${state.snapshots[last.i].label}</title></circle>`;
   }
   /* direct end labels for up to 4 series, nudged apart */
-  if (series.length <= 4) {
+  if (endLabels) {
     /* Only series still running get an end label; ended ones keep their end dot and the legend. */
     const ends = series.map(s => { const p = s.points[s.points.length - 1]; return { s, p, ly: y(p.v) }; })
       .filter(e => e.p.i === n - 1).sort((a, b) => a.ly - b.ly);
@@ -357,7 +362,7 @@ function showTip(ev) {
 function barChart(host) {
   const rows = [...state.cmdCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
   if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for commands…</div>'; return; }
-  const W = Math.max(300, host.clientWidth), rowH = 22, labelW = 150, valW = 44;
+  const W = Math.max(260, host.clientWidth), rowH = 22, labelW = W < 420 ? 118 : 150, valW = 44;
   const H = rows.length * rowH;
   const max = rows[0][1], iw = W - labelW - valW;
   let g = '';
