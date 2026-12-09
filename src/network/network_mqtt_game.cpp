@@ -221,6 +221,28 @@ void NetworkMqttPublishFleet()
 }
 
 /**
+ * Planned flows through a station, per origin station: how the flow from that origin splits over next hops.
+ * A next hop equal to the station itself means the cargo is delivered here.
+ * @return [{"origin": id, "via": [[next hop, flow], ...]}, ...]
+ */
+static nlohmann::json MqttStationFlows(const GoodsEntry &ge)
+{
+	nlohmann::json flows = nlohmann::json::array();
+	if (ge.data == nullptr) return flows;
+	for (const FlowStat &fs : ge.data->flows) {
+		nlohmann::json via = nlohmann::json::array();
+		uint32_t prev = 0;
+		for (const FlowStat::ShareEntry &e : fs) {
+			const uint32_t cumulative = e.first;
+			if (cumulative > prev) via.push_back({e.second.base(), cumulative - prev});
+			prev = cumulative;
+		}
+		if (!via.empty()) flows.push_back({{"origin", fs.GetOrigin().base()}, {"via", std::move(via)}});
+	}
+	return flows;
+}
+
+/**
  * Publish the cargodist link graph of every cargo that has one: per station its supply and acceptance from the
  * link graph, waiting cargo, rating and planned flow; per link its capacity, usage and planned flow (all scaled
  * to a month, as in the link graph overlay), travel time and the cargo waiting at the origin to go via it.
@@ -254,6 +276,7 @@ void NetworkMqttPublishCargo()
 				{"reserved", ge.CargoReservedCount()},
 				{"rating", ge.HasRating() ? ge.rating * 100 / 255 : -1},
 				{"planned", ge.data != nullptr ? ge.data->flows.GetFlow() : 0},
+				{"flows", MqttStationFlows(ge)},
 			});
 			lg.IterateEdgesFromNode(ge.node, [&](NodeID, NodeID to_id, LinkGraph::ConstEdge edge) {
 				if (edge.Capacity() == 0) return;

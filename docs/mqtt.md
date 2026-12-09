@@ -63,13 +63,18 @@ For each cargo with a link graph: its `cargo` id, `label`, `name` and distributi
 - `stations`: per station in the link graph its name, owner, map position, `link_graph`
   (the connected network it belongs to), `supply` per month and `acceptance` from the link
   graph, cargo `waiting` and `reserved` (being loaded), `rating` in percent (`-1` before
-  any), and `planned`: the monthly flow cargodist plans through the station.
+  any), `planned`: the monthly flow cargodist plans through the station, and `flows`:
+  per origin station, how the flow from that origin splits over next hops
+  (`{"origin": id, "via": [[next hop, flow], ...]}`; a next hop equal to the station itself
+  means the cargo is delivered there).
 - `links`: per link (one per direction) `from` and `to` station, monthly `capacity` and
   `usage`, `planned` monthly flow over it, cargo `waiting` at the origin to travel over it,
   and the average `travel_time` in ticks.
 
 Capacity, usage, supply and planned flows are scaled to a month exactly as in the game's
-link graph overlay. With manual distribution there are no planned flows, and `waiting`
+link graph overlay. Cargo does not record its final destination, but following the per-origin
+splits from station to station until the next hop is the station itself gives the planned
+flow from each origin to each destination; the dashboard's flow matrix does this. With manual distribution there are no planned flows, and `waiting`
 per link is 0 because cargo is not assigned to a next hop.
 
 ## Timetables and scheduled dispatch
@@ -183,12 +188,13 @@ hover details per stop, load and revenue per stop, and a profitability table per
 For timetabled routes the string diagram adds a dashed line per vehicle where the timetable
 had it, and markers for scheduled dispatch slots; the stops table adds the timetabled travel
 and wait times and, per stop, the share of departures within a day of the timetable and
-the mean lateness. With cargodist data, the stops table also shows each stop's link to the
-next stop (share of capacity used, cargo waiting to take it), and a cargo network card maps
-the link graph: links coloured by how much of their capacity is used, line width by capacity,
-stations sized by cargo waiting in their owner's colour, with tables of the busiest links and
-the stations with most cargo waiting. It zooms to the selected route's network or shows the
-whole map; click a network to zoom in. Further:
+the mean lateness. With cargodist data, the route detail adds a load profile: the route's stops in order, a bar per
+link to the next stop (capacity, use coloured as in the game's link graph overlay, and planned
+flow), and the cargo waiting under each stop; the stops table shows the same per link. A cargo
+networks card lists the connected networks of each cargo, most stuck first (a link over 80%
+used, then by cargo waiting). For the selected one (by default the selected route's) it shows
+where cargo goes, as a matrix of planned monthly flow from each origin to each destination, or
+a geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
