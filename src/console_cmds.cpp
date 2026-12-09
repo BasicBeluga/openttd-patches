@@ -84,6 +84,7 @@
 
 #if defined(WITH_ZLIB)
 #include "network/network_content.h"
+#include "network/network_mqtt.h"
 #endif /* WITH_ZLIB */
 
 #include "table/strings.h"
@@ -1013,6 +1014,175 @@ static bool ConRcon(std::span<std::string_view> argv)
 		NetworkClientSendRcon(argv[1], argv[2]);
 	}
 	return true;
+}
+
+static bool ConGameSpeed(std::span<std::string_view> argv)
+{
+	extern uint16_t _game_speed;
+	if (argv.empty()) {
+		IConsolePrint(CC_HELP, "Set the server's game speed, as a percentage of normal speed. Usage: 'game_speed [<percent>]'.");
+		IConsolePrint(CC_HELP, "0 runs as fast as possible. Intended for test servers: connected clients may not keep up.");
+		return true;
+	}
+
+	if (argv.size() == 1) {
+		IConsolePrint(CC_INFO, "Game speed: {}", _game_speed == 0 ? std::string("unlimited") : fmt::format("{}%", _game_speed));
+		return true;
+	}
+
+	auto speed = ParseType<uint16_t>(argv[1]);
+	if (!speed.has_value() || (*speed != 0 && *speed < 10)) {
+		IConsolePrint(CC_ERROR, "Invalid speed '{}': use 0 (unlimited) or a percentage of at least 10.", argv[1]);
+		return true;
+	}
+	_game_speed = *speed;
+	IConsolePrint(CC_INFO, "Game speed set to {}.", _game_speed == 0 ? std::string("unlimited") : fmt::format("{}%", _game_speed));
+	if (_game_speed != 100 && NetworkClientInfo::GetNumItems() > 1) {
+		IConsolePrint(CC_WARNING, "Clients are connected; they may fall behind and be disconnected.");
+	}
+	return true;
+}
+
+static bool ConCompanySetting(std::span<std::string_view> argv)
+{
+	if (argv.size() < 3) {
+		IConsolePrint(CC_HELP, "Show or change a company setting of any company (including AIs). Usage: 'company_setting <company-id> <setting> [<value>]'.");
+		IConsolePrint(CC_HELP, "E.g. 'company_setting 1 vehicle.auto_timetable_by_default 1'. Booleans take 0/1 (or on/off, true/false).");
+		return true;
+	}
+	auto id = ParseType<uint>(argv[1]);
+	if (!id.has_value() || *id < 1 || *id > MAX_COMPANIES || !Company::IsValidID(CompanyID(*id - 1))) {
+		IConsolePrint(CC_ERROR, "Company '{}' does not exist.", argv[1]);
+		return true;
+	}
+	CompanyID cid(*id - 1);
+
+	std::optional<int32_t> value;
+	if (argv.size() >= 4) {
+		std::string_view v = argv[3];
+		if (v == "on" || v == "true") {
+			value = 1;
+		} else if (v == "off" || v == "false") {
+			value = 0;
+		} else {
+			auto parsed = ParseType<int32_t>(v);
+			if (!parsed.has_value()) {
+				IConsolePrint(CC_ERROR, "Invalid value '{}'.", v);
+				return true;
+			}
+			value = *parsed;
+		}
+	}
+
+	extern bool ConsoleCompanySetting(CompanyID cid, std::string_view name, std::optional<int32_t> value, int32_t &current);
+	int32_t current = 0;
+	if (!ConsoleCompanySetting(cid, argv[2], value, current)) {
+		IConsolePrint(CC_ERROR, "Unknown company setting '{}'.", argv[2]);
+		return true;
+	}
+	if (value.has_value()) {
+		IConsolePrint(CC_INFO, "Company {}: {} {} -> {}.", *id, argv[2], current, *value);
+	} else {
+		IConsolePrint(CC_INFO, "Company {}: {} = {}.", *id, argv[2], current);
+	}
+	return true;
+}
+
+static bool ConScheduledDispatch(std::span<std::string_view> argv)
+{
+	if (argv.size() < 3) {
+		IConsolePrint(CC_HELP, "Give every route of a company without a dispatch schedule an evenly spaced scheduled dispatch at its first stop.");
+		IConsolePrint(CC_HELP, "Usage: 'scheduled_dispatch <company-id> <period-days> [<departures-per-period>]' (default: one departure per vehicle on the route).");
+		IConsolePrint(CC_HELP, "Routes using timetable auto-separation are skipped. Intended for test servers.");
+		return true;
+	}
+	auto id = ParseType<uint>(argv[1]);
+	if (!id.has_value() || *id < 1 || *id > MAX_COMPANIES || !Company::IsValidID(CompanyID(*id - 1))) {
+		IConsolePrint(CC_ERROR, "Company '{}' does not exist.", argv[1]);
+		return true;
+	}
+	auto days = ParseType<uint>(argv[2]);
+	if (!days.has_value() || *days < 1 || *days > 365) {
+		IConsolePrint(CC_ERROR, "Invalid period '{}': use 1 to 365 days.", argv[2]);
+		return true;
+	}
+	uint departures = 0;
+	if (argv.size() >= 4) {
+		auto d = ParseType<uint>(argv[3]);
+		if (!d.has_value() || *d < 1 || *d > 64) {
+			IConsolePrint(CC_ERROR, "Invalid number of departures '{}': use 1 to 64.", argv[3]);
+			return true;
+		}
+		departures = *d;
+	}
+	extern uint ConsoleScheduledDispatchForCompany(CompanyID cid, uint period_days, uint departures, uint &skipped);
+	uint skipped = 0;
+	uint n = ConsoleScheduledDispatchForCompany(CompanyID(*id - 1), *days, departures, skipped);
+	IConsolePrint(CC_INFO, "Scheduled dispatch set up on {} route(s) of company {}{}.", n, *id,
+			skipped > 0 ? fmt::format(", {} skipped because they use auto-separation", skipped) : std::string{});
+	return true;
+}
+
+static bool ConMqtt(std::span<std::string_view> argv)
+{
+	if (argv.size() < 2) {
+		IConsolePrint(CC_HELP, "Experimental MQTT bridge. Usage:");
+		IConsolePrint(CC_HELP, "  'mqtt connect <host> [<port>] [<topic prefix>]': connect to a broker (default port 1883, prefix 'openttd').");
+		IConsolePrint(CC_HELP, "  'mqtt disconnect', 'mqtt status'.");
+		IConsolePrint(CC_HELP, "  'mqtt allow_console on|off': allow <prefix>/in/console to run console commands (off by default; anyone who can publish to the broker gets full server control).");
+		IConsolePrint(CC_HELP, "  'mqtt vehicle_events on|off': publish vehicle/arrive and vehicle/depart for every station stop (off by default; high volume).");
+		IConsolePrint(CC_HELP, "  'mqtt publish <subtopic> <payload>': publish to <prefix>/out/<subtopic>.");
+		return true;
+	}
+
+	std::string_view sub = argv[1];
+	if (sub == "connect") {
+		if (argv.size() < 3) return false;
+		uint16_t port = 1883;
+		if (argv.size() >= 4) {
+			auto p = ParseType<uint16_t>(argv[3]);
+			if (!p.has_value() || *p == 0) {
+				IConsolePrint(CC_ERROR, "Invalid port '{}'.", argv[3]);
+				return true;
+			}
+			port = *p;
+		}
+		std::string_view prefix = argv.size() >= 5 ? argv[4] : "openttd";
+		NetworkMqttConnect(argv[2], port, prefix);
+		return true;
+	}
+	if (sub == "disconnect") {
+		NetworkMqttDisconnect();
+		return true;
+	}
+	if (sub == "status") {
+		NetworkMqttPrintStatus();
+		return true;
+	}
+	if (sub == "allow_console") {
+		if (argv.size() < 3) return false;
+		bool allow = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
+		NetworkMqttSetAllowConsole(allow);
+		IConsolePrint(CC_INFO, "MQTT: inbound console commands {}.", allow ? "allowed" : "disabled");
+		return true;
+	}
+	if (sub == "vehicle_events") {
+		if (argv.size() < 3) return false;
+		bool on = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
+		NetworkMqttSetVehicleEvents(on);
+		IConsolePrint(CC_INFO, "MQTT: vehicle arrive/depart events {}.", on ? "on" : "off");
+		return true;
+	}
+	if (sub == "publish") {
+		if (argv.size() < 4) return false;
+		if (!NetworkMqttIsActive()) {
+			IConsolePrint(CC_ERROR, "MQTT: not connected.");
+			return true;
+		}
+		NetworkMqttPublish(argv[2], argv[3]);
+		return true;
+	}
+	return false;
 }
 
 static bool ConSettingsAccess(std::span<std::string_view> argv)
@@ -4548,6 +4718,10 @@ void IConsoleStdLibRegister()
 	IConsole::AliasRegister("info",                  "server_info");
 	IConsole::CmdRegister("reconnect",               ConNetworkReconnect, ConHookClientOnly);
 	IConsole::CmdRegister("rcon",                    ConRcon,             ConHookNeedNetwork);
+	IConsole::CmdRegister("mqtt",                    ConMqtt,             ConHookServerOnly);
+	IConsole::CmdRegister("game_speed",              ConGameSpeed,        ConHookServerOnly);
+	IConsole::CmdRegister("company_setting",         ConCompanySetting,   ConHookServerOnly);
+	IConsole::CmdRegister("scheduled_dispatch",      ConScheduledDispatch, ConHookServerOnly);
 	IConsole::CmdRegister("settings_access",         ConSettingsAccess,   ConHookNeedNetwork);
 
 	IConsole::CmdRegister("join",                    ConJoinCompany,      ConHookNeedNonDedicatedOrNoNetwork);

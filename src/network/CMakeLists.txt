@@ -25,6 +25,9 @@ add_files(
     network_gui.cpp
     network_gui.h
     network_internal.h
+    network_mqtt.cpp
+    network_mqtt_game.cpp
+    network_mqtt.h
     network_query.cpp
     network_query.h
     network_server.cpp

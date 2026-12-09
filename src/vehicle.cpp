@@ -74,6 +74,7 @@
 #include "3rdparty/cpp-btree/btree_map.h"
 #include "3rdparty/robin_hood/robin_hood.h"
 
+#include "network/network_mqtt.h"
 #include "table/strings.h"
 
 #include <algorithm>
@@ -3546,6 +3547,9 @@ void Vehicle::BeginLoading()
 	Station::Get(this->last_station_visited)->MarkTilesDirty(true);
 	this->cur_speed = 0;
 	this->MarkDirty();
+
+	/* After the timetable update above, so the reported lateness is current. */
+	NetworkMqttVehicleArrived(this);
 }
 
 /**
@@ -3607,6 +3611,8 @@ void Vehicle::LeaveStation()
 
 	/* Only update the timetable if the vehicle was supposed to stop here. */
 	if (this->current_order.GetNonStopType() != ONSF_STOP_EVERYWHERE) UpdateVehicleTimetable(this, false);
+
+	NetworkMqttVehicleDeparting(this);
 
 	CargoTypes cargoes_can_load_unload = this->current_order.FilterLoadUnloadTypeCargoMask([&](const Order *o, CargoType cargo) {
 		return (o->GetCargoLoadType(cargo) != OrderLoadType::NoLoad) || (o->GetCargoUnloadType(cargo) != OrderUnloadType::NoUnload);

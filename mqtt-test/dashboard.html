@@ -1,0 +1,1361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenTTD MQTT dashboard</title>
+<!--
+  Live dashboard for the OpenTTD MQTT bridge (see docs/mqtt.md).
+  Live: connects to the broker over MQTT-over-WebSockets (mqtt-test/mosquitto.conf listens on 9001).
+        Options can also be given in the URL: dashboard.html?url=ws://host:9001&prefix=openttd
+  Replay: load an mqtt.log written by run.sh ('mosquitto_sub -v' format).
+  Charts are plain SVG; the MQTT client (mqtt.js, MIT) is loaded from a CDN only when connecting.
+-->
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10);
+  --good: #0aac23;
+  --critical: #dc3c3d;
+  --warning: #fbb315;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--page); color: var(--text-primary);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: 20px 24px 40px;
+}
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 16px; }
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+.sub { color: var(--text-secondary); font-size: 12px; margin: 0 0 8px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+#url { width: 220px; } #prefix { width: 90px; }
+button, .filebtn { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+button:hover, .filebtn:hover { border-color: var(--axis); }
+.filebtn input { display: none; }
+.pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); }
+.pill.good .dot { background: var(--good); } .pill.bad .dot { background: var(--critical); } .pill.wait .dot { background: var(--warning); }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
+.tablewrap { overflow-x: auto; }
+th, td { white-space: nowrap; }
+@media (max-width: 600px) { .viz-root { padding: 14px 12px 32px; } .tile .value { font-size: 20px; } #url { width: 100%; } .controls { margin-left: 0; } }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .label { color: var(--text-secondary); font-size: 12px; }
+.tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 12px; }
+.card { position: relative; min-width: 0; }
+.card.wide { grid-column: 1 / -1; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); margin: 0 0 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
+.empty { color: var(--text-secondary); font-size: 13px; padding: 40px 0; text-align: center; }
+.tooltip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; z-index: 5; min-width: 150px; }
+.tooltip .t { font-weight: 600; margin-bottom: 4px; }
+.tooltip .r { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.tooltip .r .n { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.tooltip .r .v { font-variant-numeric: tabular-nums; }
+.feedctl { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+#feed { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+#feed li { display: flex; gap: 8px; border-top: 1px solid var(--grid); padding: 3px 0; }
+#feed .k { color: var(--text-secondary); flex: none; width: 150px; white-space: nowrap; }
+#feed .m { white-space: pre-wrap; word-break: break-word; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 8px; border-top: 1px solid var(--grid); }
+th { color: var(--text-secondary); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; }
+.muted { color: var(--text-secondary); }
+h3 { font-size: 12px; font-weight: 600; margin: 14px 0 2px; }
+.neg { color: var(--critical); }
+table.routes { cursor: default; }
+table.routes tbody tr { cursor: pointer; }
+table.routes tbody tr:hover td { background: color-mix(in srgb, var(--series-1) 6%, transparent); }
+table.routes tbody tr.sel td { background: color-mix(in srgb, var(--series-1) 12%, transparent); }
+table.routes tbody tr:focus-visible { outline: 2px solid var(--series-1); outline-offset: -2px; }
+td.rname { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.sortbtn { all: unset; cursor: pointer; color: var(--text-secondary); font-weight: 500; }
+.sortbtn:focus-visible { outline: 2px solid var(--series-1); border-radius: 3px; }
+.rdhead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: flex-start; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 5px 12px; background: var(--surface-1); }
+.seg button[aria-pressed="true"] { background: var(--series-1); color: #fff; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(600px, 100%), 1fr)); gap: 8px 24px; }
+td.barcol, th.barcol { text-align: left; min-width: 120px; }
+.nowrap { white-space: nowrap; }
+.sub2 { font-size: 11px; color: var(--text-secondary); }
+.scrollbox { max-height: 280px; overflow-y: auto; margin-bottom: 12px; }
+.mx td { text-align: center; min-width: 44px; }
+.mx th.rh { text-align: left; }
+.ctl { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.lk { display: inline-block; width: 22px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
+.tag { font-size: 11px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--grid); color: var(--text-secondary); }
+.hbar, .dbar { display: inline-block; position: relative; width: 90px; height: 10px; vertical-align: middle; margin-right: 8px; background: var(--grid); border-radius: 4px; overflow: hidden; }
+.hbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--series-1); border-radius: 4px; }
+.dbar i { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+.dbar i.pos { background: var(--series-1); } .dbar i.neg { background: var(--series-8); }
+.dbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
+.bv { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>OpenTTD MQTT dashboard</h1>
+    <span id="status" class="pill"><span class="dot"></span><span id="statustext">Not connected</span></span>
+    <div class="controls">
+      <input id="url" type="text" value="ws://localhost:9001" aria-label="Broker WebSocket URL">
+      <input id="prefix" type="text" value="openttd" aria-label="Topic prefix">
+      <button id="connect">Connect</button>
+      <label class="filebtn">Load mqtt.log<input id="file" type="file" accept=".log,.txt"></label>
+      <button id="reset" title="Clear all data">Clear</button>
+    </div>
+  </header>
+
+  <section class="tiles" aria-label="Summary">
+    <div class="tile"><div class="label">Game date</div><div class="value" id="k-date">–</div></div>
+    <div class="tile"><div class="label">Active companies</div><div class="value" id="k-companies">–</div></div>
+    <div class="tile"><div class="label">Vehicles</div><div class="value" id="k-vehicles">–</div></div>
+    <div class="tile"><div class="label">Total company money</div><div class="value" id="k-money">–</div></div>
+    <div class="tile"><div class="label">Commands seen</div><div class="value" id="k-cmds">–</div></div>
+  </section>
+
+  <section class="grid">
+    <div class="card"><h2>Money</h2><p class="sub">Bank balance per company at each month start</p><div class="legend" id="lg-money"></div><div id="ch-money"></div></div>
+    <div class="card"><h2>Vehicles</h2><p class="sub">All vehicle types per company</p><div class="legend" id="lg-vehicles"></div><div id="ch-vehicles"></div></div>
+    <div class="card"><h2>Income, last quarter</h2><p class="sub">Income of the most recently completed quarter</p><div class="legend" id="lg-income"></div><div id="ch-income"></div></div>
+    <div class="card"><h2>Commands by type</h2><p class="sub">Top 10 of every command sent for execution (<code>out/cmd</code>)</p><div id="ch-cmds"></div></div>
+    <div class="card wide"><h2>Routes</h2><p class="sub">Each shared order list is a route. Profit is the sum over its vehicles; lifetime profit and load are JGRPP figures (load: average occupancy on departure, from order occupancy). Select a route to inspect it.</p><div id="routes" class="tablewrap"></div></div>
+    <div class="card wide" id="route-detail" hidden>
+      <div class="rdhead"><div><h2 id="rd-title"></h2><p class="sub" id="rd-sub"></p></div><div class="seg" id="rd-window" role="group" aria-label="Time window"></div></div>
+      <h3>String diagram</h3><p class="sub">Time runs left to right; each line is one vehicle moving between stops (flat = dwelling at a stop). Hover a line for details.</p>
+      <p class="sub" id="rd-plan"><label><input type="checkbox" id="rd-plan-cb" checked> Show the timetable</label>: dashed lines are where the timetable had each vehicle (actual time minus its lateness), so a solid line right of its dashed twin is running late. ▼ marks scheduled dispatch slots.</p>
+      <div id="rd-string"></div>
+      <h3>Load profile</h3><p class="sub" id="rd-profile-sub">Each bar is the link from one stop to the next, in order along the route: outline = monthly capacity, fill = monthly use (coloured as in the game's link graph overlay), black tick = flow cargodist plans over it. Below each stop: cargo waiting there, dark for cargo waiting to take this route's next link.</p>
+      <div id="rd-profile"></div>
+      <div class="split">
+        <div><h3>Stops</h3><div id="rd-stops" class="tablewrap"></div></div>
+        <div><h3>Vehicle profitability</h3><div id="rd-vehicles" class="tablewrap"></div></div>
+      </div>
+    </div>
+    <div class="card wide" id="cargo-card">
+      <div class="rdhead"><div><h2>Cargo networks</h2><p class="sub" id="cn-sub">Cargodist link graph, monthly (<code>cargo/monthly</code>)</p></div><div class="seg" id="cn-cargo" role="group" aria-label="Cargo"></div></div>
+      <div id="cn-nets" class="tablewrap scrollbox"></div>
+      <div id="cn-detail">
+        <div class="rdhead"><div><h3 id="cn-title"></h3><p class="sub" id="cn-dsub"></p></div><div class="seg" id="cn-view" role="group" aria-label="View"></div></div>
+        <div class="legend" id="cn-legend"></div>
+        <div id="cn-main"></div>
+        <div class="split">
+          <div><h3>Links</h3><div id="cn-links" class="tablewrap"></div></div>
+          <div><h3>Stations</h3><div id="cn-stations" class="tablewrap"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table" class="tablewrap"></div></div>
+    <div class="card wide">
+      <h2>Event feed</h2><p class="sub">Newest first, last 200 events</p>
+      <div class="feedctl" id="feedctl"></div>
+      <ul id="feed"></ul>
+    </div>
+  </section>
+  <div class="tooltip" id="tip" role="tooltip"></div>
+</div>
+
+<script>
+'use strict';
+const SERIES = 8;
+const FEED_MAX = 200, SNAP_MAX = 2400;
+const FEED_KINDS = { cmd: 'Commands', company: 'Companies', client: 'Clients', chat: 'Chat', gamescript: 'GameScript', console: 'Console', in: 'Sent to server', other: 'Other' };
+const feedShow = { cmd: false, company: true, client: true, chat: true, gamescript: true, console: true, in: true, other: true };
+const REMOVE_REASON = ['manual removal', 'auto-cleaned', 'bankrupt', 'merged'];
+
+let state;
+function resetState() {
+  state = { status: null, snapshots: [], companies: new Map(), cmdCounts: new Map(), cmdTotal: 0, feed: [], date: null,
+    fleet: null, cargo: null, vev: new Map(), vevCount: 0, lastTick: 0, anchor: null };
+}
+resetState();
+
+const $ = id => document.getElementById(id);
+const css = name => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(name).trim();
+const colorVar = id => `var(--series-${(id % SERIES) + 1})`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function compact(v) {
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(1).replace(/\.0$/, '') + 'B';
+  if (a >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (a >= 1e3) return (v / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'k';
+  return String(Math.round(v));
+}
+const full = v => (Math.round(v) || 0).toLocaleString(); /* || 0 turns -0 into 0 */
+const companyName = id => (state.companies.get(id) || {}).name || `Company #${id}`;
+
+/* ---------- message handling ---------- */
+function addFeed(kind, text) {
+  state.feed.unshift({ kind, text, date: state.date });
+  if (state.feed.length > FEED_MAX * 4) state.feed.length = FEED_MAX * 4;
+}
+
+function handle(topic, payload) {
+  const m = /\/(out|in)\/(.+)$/.exec(topic);
+  if (!m) return;
+  const [, dir, sub] = m;
+  let j = null;
+  if (payload.startsWith('{') || payload.startsWith('[')) { try { j = JSON.parse(payload); } catch (e) { j = null; } }
+
+  if (dir === 'in') { addFeed('in', `${sub}: ${payload}`); return; }
+
+  switch (sub) {
+    case 'status':
+      state.status = payload;
+      break;
+    case 'economy/monthly': {
+      if (!j) break;
+      state.date = `${j.year}-${String(j.month).padStart(2, '0')}`;
+      for (const c of j.companies) {
+        const prev = state.companies.get(c.company) || {};
+        state.companies.set(c.company, { ...prev, name: c.name, is_ai: c.is_ai, removed: false });
+      }
+      state.snapshots.push({ label: state.date, year: j.year, month: j.month, companies: j.companies });
+      if (state.snapshots.length > SNAP_MAX) state.snapshots.shift();
+      break;
+    }
+    case 'cmd':
+      if (!j) break;
+      state.cmdTotal++;
+      state.cmdCounts.set(j.cmd, (state.cmdCounts.get(j.cmd) || 0) + 1);
+      addFeed('cmd', `${companyName(j.company)}: ${j.cmd}${j.tile ? ` at ${j.x},${j.y}` : ''}`);
+      break;
+    case 'company/new':
+      if (!j) break;
+      state.companies.set(j.company, { ...(state.companies.get(j.company) || {}), is_ai: j.is_ai, removed: false });
+      addFeed('company', `Company #${j.company} founded${j.is_ai ? ' (AI)' : ''}`);
+      break;
+    case 'company/remove':
+      if (!j) break;
+      addFeed('company', `${companyName(j.company)} removed: ${REMOVE_REASON[j.reason] || 'reason ' + j.reason}`);
+      if (state.companies.has(j.company)) state.companies.get(j.company).removed = true;
+      break;
+    case 'client/join': if (j) addFeed('client', `Client ${j.client_id} joined: ${j.name}`); break;
+    case 'client/quit': if (j) addFeed('client', `Client ${j.client_id} left`); break;
+    case 'chat': if (j) addFeed('chat', `Client ${j.client_id}: ${j.message}`); break;
+    case 'fleet/monthly':
+      if (!j) break;
+      state.fleet = j;
+      if (j.tick > state.lastTick) state.lastTick = j.tick;
+      state.anchor = { tick: j.tick, date: j.date };
+      break;
+    case 'cargo/monthly': if (j) state.cargo = j; break;
+    case 'vehicle/arrive': if (j) addVehicleEvent('a', j); break;
+    case 'vehicle/depart': if (j) addVehicleEvent('d', j); break;
+    case 'gamescript': addFeed('gamescript', payload); break;
+    case 'console': addFeed('console', payload); break;
+    default: addFeed('other', `${sub}: ${payload}`);
+  }
+  scheduleRender();
+}
+
+/* ---------- live connection ---------- */
+let client = null;
+function setStatus(cls, text) {
+  $('status').className = 'pill ' + cls;
+  $('statustext').textContent = text;
+}
+function loadMqttLib() {
+  if (window.mqtt) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://unpkg.com/mqtt@5/dist/mqtt.min.js';
+    s.onload = resolve; s.onerror = () => reject(new Error('could not load mqtt.js'));
+    document.head.appendChild(s);
+  });
+}
+async function connect() {
+  if (client) { client.end(true); client = null; $('connect').textContent = 'Connect'; setStatus('', 'Disconnected'); return; }
+  const url = $('url').value.trim(), prefix = $('prefix').value.trim() || 'openttd';
+  setStatus('wait', 'Connecting…');
+  try { await loadMqttLib(); } catch (e) { setStatus('bad', e.message); return; }
+  client = window.mqtt.connect(url, { reconnectPeriod: 2000 });
+  $('connect').textContent = 'Disconnect';
+  client.on('connect', () => { setStatus('good', `Broker connected · server ${state.status || 'status unknown'}`); client.subscribe(`${prefix}/#`); });
+  client.on('reconnect', () => setStatus('wait', 'Reconnecting…'));
+  client.on('error', e => setStatus('bad', 'Error: ' + e.message));
+  client.on('message', (topic, buf) => {
+    handle(topic, new TextDecoder().decode(buf));
+    if (topic.endsWith('/out/status')) setStatus(state.status === 'online' ? 'good' : 'bad', `Broker connected · server ${state.status}`);
+  });
+}
+
+/* ---------- replay ---------- */
+function replay(text) {
+  resetState();
+  for (const line of text.split('\n')) {
+    const i = line.indexOf(' ');
+    if (i > 0) handle(line.slice(0, i), line.slice(i + 1));
+  }
+  setStatus(state.status === 'online' ? 'good' : '', `Replayed log · ${state.snapshots.length} months`);
+  render();
+}
+
+/* ---------- charts ---------- */
+function niceTicks(min, max, count) {
+  if (min === max) { max = min + 1; }
+  const span = max - min, step0 = span / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= step0);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+
+function seriesFor(pick) {
+  const map = new Map();
+  state.snapshots.forEach((s, i) => {
+    for (const c of s.companies) {
+      if (!map.has(c.company)) map.set(c.company, { id: c.company, points: [] });
+      map.get(c.company).points.push({ i, v: pick(c) });
+    }
+  });
+  return [...map.values()].map(s => ({ ...s, name: companyName(s.id) }));
+}
+
+function legend(el, series) {
+  el.innerHTML = series.length < 2 ? '' :
+    series.map(s => `<span><i class="swatch" style="background:${colorVar(s.id)}"></i>${esc(s.name)}</span>`).join('');
+}
+
+function lineChart(host, legendEl, series, fmt) {
+  legend(legendEl, series);
+  const n = state.snapshots.length;
+  if (!n) { host.innerHTML = '<div class="empty">Waiting for monthly economy snapshots…</div>'; return; }
+  const W = Math.max(260, host.clientWidth), H = 220;
+  /* Direct end labels for up to 4 series when there is room; the legend always names them. */
+  const endLabels = series.length <= 4 && W >= 480;
+  const labelRoom = endLabels ? 96 : 12;
+  const m = { l: 48, r: labelRoom, t: 8, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series) for (const p of s.points) { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); }
+  lo = Math.min(lo, 0);
+  const ticks = niceTicks(lo, hi, 4);
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const x = i => m.l + (n === 1 ? iw / 2 : (i / (n - 1)) * iw);
+  const y = v => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
+
+  let g = '';
+  for (const t of ticks) {
+    g += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y(t)}" y2="${y(t)}" stroke="${t === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/>`;
+    g += `<text x="${m.l - 6}" y="${y(t) + 4}" text-anchor="end">${fmt(t)}</text>`;
+  }
+  /* x labels: years at January, thinned to fit */
+  const years = state.snapshots.map((s, i) => ({ s, i })).filter(o => o.s.month === 1);
+  const every = Math.max(1, Math.ceil(years.length / Math.max(1, Math.floor(iw / 56))));
+  years.forEach((o, k) => { if (k % every === 0) g += `<text x="${x(o.i)}" y="${H - 6}" text-anchor="middle">${o.s.year}</text>`; });
+  if (!years.length) g += `<text x="${m.l}" y="${H - 6}">${state.snapshots[0].label}</text><text x="${m.l + iw}" y="${H - 6}" text-anchor="end">${state.snapshots[n - 1].label}</text>`;
+
+  for (const s of series) {
+    const d = s.points.map((p, k) => `${k ? 'L' : 'M'}${x(p.i).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+    g += `<path d="${d}" fill="none" stroke="${colorVar(s.id)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const last = s.points[s.points.length - 1];
+    if (last.i < n - 1) g += `<circle cx="${x(last.i)}" cy="${y(last.v)}" r="4" fill="${colorVar(s.id)}" stroke="var(--surface-1)" stroke-width="2"><title>${esc(s.name)} ended ${state.snapshots[last.i].label}</title></circle>`;
+  }
+  /* direct end labels for up to 4 series, nudged apart */
+  if (endLabels) {
+    /* Only series still running get an end label; ended ones keep their end dot and the legend. */
+    const ends = series.map(s => { const p = s.points[s.points.length - 1]; return { s, p, ly: y(p.v) }; })
+      .filter(e => e.p.i === n - 1).sort((a, b) => a.ly - b.ly);
+    for (let k = 1; k < ends.length; k++) if (ends[k].ly - ends[k - 1].ly < 14) ends[k].ly = ends[k - 1].ly + 14;
+    for (const e of ends) g += `<text x="${x(e.p.i) + 8}" y="${e.ly + 4}" style="fill:var(--text-primary)">${esc(e.s.name)}</text>`;
+  }
+  g += `<line class="xh" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1" visibility="hidden"/>`;
+  g += `<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Line chart">${g}</svg>`;
+
+  const svg = host.querySelector('svg'), xh = svg.querySelector('.xh'), tip = $('tip');
+  const hit = svg.querySelector('.hit');
+  hit.addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * (W / r.width);
+    const i = Math.max(0, Math.min(n - 1, Math.round(((px - m.l) / iw) * (n - 1))));
+    xh.setAttribute('x1', x(i)); xh.setAttribute('x2', x(i)); xh.setAttribute('visibility', 'visible');
+    const rows = series.map(s => ({ s, p: s.points.find(p => p.i === i) })).filter(o => o.p).sort((a, b) => b.p.v - a.p.v);
+    tip.innerHTML = `<div class="t">${state.snapshots[i].label}</div>` + (rows.length ? rows.map(o =>
+      `<div class="r"><span class="n"><i class="swatch" style="background:${colorVar(o.s.id)}"></i>${esc(o.s.name)}</span><span class="v">${full(o.p.v)}</span></div>`).join('') : '<div class="muted">No companies</div>');
+    showTip(ev);
+  });
+  hit.addEventListener('mouseleave', () => { xh.setAttribute('visibility', 'hidden'); tip.style.display = 'none'; });
+}
+
+function showTip(ev) {
+  const tip = $('tip'), root = document.querySelector('.viz-root').getBoundingClientRect();
+  tip.style.display = 'block';
+  let lx = ev.clientX - root.left + 14, ly = ev.clientY - root.top + 14;
+  if (lx + tip.offsetWidth > root.width - 8) lx = ev.clientX - root.left - tip.offsetWidth - 14;
+  tip.style.left = lx + 'px'; tip.style.top = ly + 'px';
+}
+
+function barChart(host) {
+  const rows = [...state.cmdCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for commands…</div>'; return; }
+  const W = Math.max(260, host.clientWidth), rowH = 22, labelW = W < 420 ? 118 : 150, valW = 44;
+  const H = rows.length * rowH;
+  const max = rows[0][1], iw = W - labelW - valW;
+  let g = '';
+  rows.forEach(([name, v], k) => {
+    const yy = k * rowH, w = Math.max(2, (v / max) * iw);
+    g += `<g class="bar" data-k="${k}"><rect x="0" y="${yy}" width="${W}" height="${rowH}" fill="transparent"/>`;
+    g += `<text x="${labelW - 8}" y="${yy + 15}" text-anchor="end" style="fill:var(--text-primary)">${esc(name.replace(/^Cmd/, ''))}</text>`;
+    g += `<rect x="${labelW}" y="${yy + 4}" width="${w}" height="${rowH - 8}" rx="4" fill="var(--series-1)"/>`;
+    g += `<text x="${labelW + w + 6}" y="${yy + 15}">${full(v)}</text></g>`;
+  });
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Bar chart of command counts">${g}</svg>`;
+  host.querySelectorAll('.bar').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const [name, v] = rows[+el.dataset.k];
+      $('tip').innerHTML = `<div class="t">${esc(name)}</div><div class="r"><span class="n">Count</span><span class="v">${full(v)}</span></div><div class="r"><span class="n">Share</span><span class="v">${(100 * v / state.cmdTotal).toFixed(1)}%</span></div>`;
+      showTip(ev);
+    });
+    el.addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
+  });
+}
+
+function table() {
+  const last = state.snapshots[state.snapshots.length - 1];
+  if (!last) { $('table').innerHTML = '<div class="empty">No snapshot yet</div>'; return; }
+  $('table-sub').textContent = `Latest monthly snapshot: ${last.label}`;
+  const veh = c => Object.values(c.vehicles).reduce((a, b) => a + b, 0);
+  const st = c => Object.values(c.stations).reduce((a, b) => a + b, 0);
+  $('table').innerHTML = `<table><thead><tr><th>Company</th><th>Money</th><th>Loan</th><th>Profit this year</th><th>Income last quarter</th><th>Company value</th><th>Vehicles</th><th>Stations</th></tr></thead><tbody>` +
+    last.companies.map(c => `<tr><td><i class="swatch" style="background:${colorVar(c.company)}"></i> ${esc(c.name)}${c.is_ai ? ' <span class="muted">AI</span>' : ''}</td><td>${full(c.money)}</td><td>${full(c.loan)}</td><td>${full(c.profit_ytd)}</td><td>${full(c.last_quarter ? c.last_quarter.income : 0)}</td><td>${full(c.company_value)}</td><td>${veh(c)}</td><td>${st(c)}</td></tr>`).join('') +
+    `</tbody></table>`;
+}
+
+function feed() {
+  const items = state.feed.filter(f => feedShow[f.kind]).slice(0, FEED_MAX);
+  $('feed').innerHTML = items.length ? items.map(f => `<li><span class="k">${esc(f.date || '')} ${esc(f.kind)}</span><span class="m">${esc(f.text)}</span></li>`).join('') : '<li class="muted">No events</li>';
+}
+
+function kpis() {
+  const last = state.snapshots[state.snapshots.length - 1];
+  $('k-date').textContent = state.date || '–';
+  const active = [...state.companies.values()].filter(c => !c.removed).length;
+  $('k-companies').textContent = state.companies.size ? active : '–';
+  $('k-vehicles').textContent = last ? full(last.companies.reduce((a, c) => a + Object.values(c.vehicles).reduce((x, y) => x + y, 0), 0)) : '–';
+  $('k-money').textContent = last ? compact(last.companies.reduce((a, c) => a + c.money, 0)) : '–';
+  $('k-cmds').textContent = state.cmdTotal ? full(state.cmdTotal) : '–';
+}
+
+/* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
+const DAY_WINDOWS = [30, 90, 180];
+const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'subway', hoverSeg: null, hoverEdge: null };
+
+function addVehicleEvent(kind, j) {
+  if (j.route < 0) return;
+  let list = state.vev.get(j.route);
+  if (!list) { list = []; state.vev.set(j.route, list); }
+  list.push({ kind, v: j.v, unit: j.unit, tick: j.tick, station: j.station, order: j.order, income: j.income || 0, load: j.load, late: j.late, tt: !!j.tt });
+  if (j.tick > state.lastTick) state.lastTick = j.tick;
+  state.anchor = { tick: j.tick, date: j.date };
+  state.vevCount++;
+  /* Keep the longest window plus a margin per route. */
+  const keepFrom = state.lastTick - (DAY_WINDOWS[DAY_WINDOWS.length - 1] + 10) * tpd();
+  if (list.length > 64 && list[0].tick < keepFrom) {
+    const i = list.findIndex(e => e.tick >= keepFrom);
+    list.splice(0, i < 0 ? list.length : i);
+  }
+}
+const tpd = () => (state.fleet && state.fleet.ticks_per_day) || 74;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function tickDate(t) {
+  if (!state.anchor) return null;
+  const d = new Date(state.anchor.date + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + Math.floor((t - state.anchor.tick) / tpd()));
+  return d;
+}
+const fmtDay = d => d ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : '';
+const fmtDate = d => d ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` : '';
+const stationName = id => { for (const r of (state.fleet ? state.fleet.routes : [])) for (const s of r.stops) if (s.station === id) return s.name; return `Station ${id}`; };
+
+function routeRows() {
+  if (!state.fleet) return [];
+  const byRoute = new Map();
+  for (const v of state.fleet.vehicles) {
+    if (v.route < 0) continue;
+    if (!byRoute.has(v.route)) byRoute.set(v.route, []);
+    byRoute.get(v.route).push(v);
+  }
+  return state.fleet.routes.map(r => {
+    const vs = byRoute.get(r.route) || [];
+    const sum = k => vs.reduce((a, v) => a + v[k], 0);
+    const occ = r.stops.filter(s => s.occupancy >= 0);
+    return {
+      r, vs, name: r.stops.map(s => s.name).join(' → ') || `Route ${r.route}`,
+      vehicles: vs.length,
+      profit_this_year: sum('profit_this_year'), profit_last_year: sum('profit_last_year'), profit_lifetime: sum('profit_lifetime'),
+      per_vehicle: vs.length ? sum('profit_last_year') / vs.length : 0,
+      load: occ.length ? occ.reduce((a, s) => a + s.occupancy, 0) / occ.length : -1,
+      mode: timetableMode(r, vs), ...punctuality(r.route),
+    };
+  });
+}
+
+/* How the route is timetabled, from the JGRPP vehicle flags. */
+function timetableMode(r, vs) {
+  const any = k => vs.some(v => v.timetable && v.timetable[k]);
+  if (any('scheduled_dispatch') && (r.dispatch_schedules || []).length) return 'Scheduled dispatch';
+  if (any('separation')) return 'Auto-separation';
+  if (any('automate')) return 'Auto timetable';
+  if (r.timetable_complete) return 'Timetabled';
+  return 'None';
+}
+/* Departures in the selected window from vehicles running to a timetable: on-time share and mean lateness (days).
+   On time means within one day either side; JGRPP lateness is negative when early. */
+function punctuality(route, station) {
+  const t0 = state.lastTick - ui.windowDays * tpd();
+  let n = 0, ok = 0, sum = 0;
+  for (const e of state.vev.get(route) || []) {
+    if (e.kind !== 'd' || !e.tt || e.tick < t0 || (station !== undefined && e.station !== station)) continue;
+    n++; sum += e.late; if (Math.abs(e.late) <= tpd()) ok++;
+  }
+  return { tt_n: n, on_time: n ? 100 * ok / n : -1, avg_late: n ? sum / n / tpd() : null };
+}
+const fmtLate = d => d === null ? '–' : (Math.abs(d) < 0.05 ? 'on time' : `${Math.abs(d).toFixed(1)} d ${d > 0 ? 'late' : 'early'}`);
+const fmtDays = t => t < 0 ? '–' : (t / tpd()).toFixed(1) + ' d';
+
+function routesTable() {
+  const host = $('routes');
+  const rows = routeRows();
+  if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>, at each month start)…</div>'; return rows; }
+  rows.sort((a, b) => ui.sortDir * ((typeof a[ui.sort] === 'string') ? a[ui.sort].localeCompare(b[ui.sort]) : a[ui.sort] - b[ui.sort]));
+  if (ui.route === null || !rows.some(x => x.r.route === ui.route)) {
+    const withEvents = rows.find(x => state.vev.has(x.r.route));
+    ui.route = (withEvents || rows[0]).r.route;
+  }
+  const cols = [['name', 'Route'], ['vehicles', 'Vehicles'], ['profit_this_year', 'Profit this year'], ['profit_last_year', 'Profit last year'],
+    ['profit_lifetime', 'Lifetime profit'], ['per_vehicle', 'Per vehicle, last year'], ['load', 'Avg load'], ['mode', 'Timetable'], ['on_time', 'On time']];
+  const th = cols.map(([k, label]) => `<th><button class="sortbtn" data-k="${k}" aria-sort="${ui.sort === k ? (ui.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${label}${ui.sort === k ? (ui.sortDir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('');
+  host.innerHTML = `<table class="routes"><thead><tr>${th}</tr></thead><tbody>` + rows.map(x =>
+    `<tr data-r="${x.r.route}" class="${x.r.route === ui.route ? 'sel' : ''}" tabindex="0"><td class="rname"><i class="swatch" style="background:${colorVar(x.r.company)}"></i> ${esc(x.name)}</td>` +
+    `<td>${x.vehicles}</td><td class="${x.profit_this_year < 0 ? 'neg' : ''}">${full(x.profit_this_year)}</td><td class="${x.profit_last_year < 0 ? 'neg' : ''}">${full(x.profit_last_year)}</td>` +
+    `<td class="${x.profit_lifetime < 0 ? 'neg' : ''}">${full(x.profit_lifetime)}</td><td class="${x.per_vehicle < 0 ? 'neg' : ''}">${full(x.per_vehicle)}</td><td>${x.load < 0 ? '–' : Math.round(x.load) + '%'}</td><td>${x.mode}</td>` +
+    `<td title="${x.tt_n} timetabled departures in the last ${ui.windowDays} days; mean ${fmtLate(x.avg_late)}">${x.on_time < 0 ? '–' : Math.round(x.on_time) + '%'}</td></tr>`).join('') +
+    '</tbody></table>';
+  host.querySelectorAll('.sortbtn').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.k;
+    if (ui.sort === k) ui.sortDir = -ui.sortDir; else { ui.sort = k; ui.sortDir = k === 'name' ? 1 : -1; }
+    renderRoutes();
+  }));
+  host.querySelectorAll('tbody tr').forEach(tr => {
+    const pick = () => { ui.route = +tr.dataset.r; ui.cnFollow = true; renderRoutes(); cargoNetwork(); };
+    tr.addEventListener('click', pick);
+    tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
+  });
+  return rows;
+}
+
+/* Stop positions along the route by cumulative distance; loops (3+ stops) repeat the first stop at the end. */
+function routeAxis(r) {
+  const stops = r.stops.map(s => ({ ...s }));
+  let d = 0;
+  stops.forEach((s, i) => { if (i) d += Math.abs(s.x - stops[i - 1].x) + Math.abs(s.y - stops[i - 1].y); s.pos = d; });
+  const loop = stops.length >= 3;
+  const end = loop ? d + Math.abs(stops[0].x - stops[stops.length - 1].x) + Math.abs(stops[0].y - stops[stops.length - 1].y) : d;
+  return { stops, loop, end: end || 1 };
+}
+function stopIndex(axis, e) {
+  let i = axis.stops.findIndex(s => s.order === e.order && s.station === e.station);
+  if (i < 0) i = axis.stops.findIndex(s => s.station === e.station);
+  return i;
+}
+
+function stringDiagram(host, row) {
+  const events = state.vev.get(row.r.route) || [];
+  if (!events.length) {
+    host.innerHTML = `<div class="empty">No vehicle events for this route yet. Turn them on with <code>mqtt vehicle_events on</code> (or <code>VEHICLE_EVENTS=1</code> in run.sh).</div>`;
+    return;
+  }
+  const axis = routeAxis(row.r);
+  const W = Math.max(260, host.clientWidth), H = Math.max(220, 60 + axis.stops.length * 46);
+  const nameW = W < 520 ? 84 : 150;
+  const m = { l: nameW, r: 12, t: 18, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const t1 = state.lastTick, t0 = t1 - ui.windowDays * tpd();
+  const x = t => m.l + ((t - t0) / (t1 - t0)) * iw;
+  const y = p => m.t + (p / axis.end) * ih;
+
+  let g = `<defs><clipPath id="sdclip"><rect x="${m.l}" y="${m.t - 4}" width="${iw}" height="${ih + 8}"/></clipPath></defs>`;
+  const ylines = axis.stops.map(s => ({ name: s.name, p: s.pos }));
+  if (axis.loop) ylines.push({ name: axis.stops[0].name, p: axis.end });
+  for (const s of ylines) {
+    g += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y(s.p)}" y2="${y(s.p)}" stroke="var(--grid)"/>`;
+    const label = s.name.length > (W < 520 ? 12 : 22) ? s.name.slice(0, W < 520 ? 11 : 21) + '…' : s.name;
+    g += `<text x="${m.l - 8}" y="${y(s.p) + 4}" text-anchor="end" style="fill:var(--text-primary)"><title>${esc(s.name)}</title>${esc(label)}</text>`;
+  }
+  const stepDays = ui.windowDays <= 30 ? (W < 520 ? 10 : 5) : ui.windowDays <= 90 ? (W < 520 ? 30 : 15) : (W < 520 ? 60 : 30);
+  const firstDay = Math.ceil(t0 / tpd() / stepDays) * stepDays;
+  for (let dd = firstDay; dd * tpd() <= t1; dd += stepDays) {
+    const t = dd * tpd();
+    g += `<line x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${m.t + ih}" stroke="var(--grid)"/><text x="${x(t)}" y="${H - 6}" text-anchor="middle">${fmtDay(tickDate(t))}</text>`;
+  }
+
+  /* Scheduled dispatch: a marker on the dispatching stop for every slot in the window. */
+  let marks = '';
+  for (const sch of row.r.dispatch_schedules || []) {
+    const stop = axis.stops.find(st => st.dispatch === sch.index);
+    if (!stop || !sch.duration) continue;
+    const yy = y(stop.pos);
+    for (let base = sch.start_tick + Math.floor((t0 - sch.start_tick) / sch.duration) * sch.duration; base <= t1; base += sch.duration) {
+      for (const off of sch.slots) {
+        const t = base + off;
+        if (t < t0 || t > t1 || t < sch.start_tick) continue;
+        marks += `<path d="M${x(t).toFixed(1)},${(yy - 3).toFixed(1)}l-4,-7h8z" style="fill:var(--text-secondary)"><title>Dispatch slot ${fmtDate(tickDate(t))}</title></path>`;
+      }
+    }
+  }
+
+  /* One path per vehicle: dwell = flat segment at the stop, travel = diagonal to the next stop.
+     For vehicles running to a timetable, a dashed line shows where the timetable had them (event time minus lateness). */
+  const byV = new Map();
+  for (const e of events) { if (!byV.has(e.v)) byV.set(e.v, []); byV.get(e.v).push(e); }
+  const hits = [];
+  let paths = '';
+  for (const [vid, evs] of byV) {
+    let d = '', prev = null, pts = [], plan = '', pprev = false;
+    for (const e of evs) {
+      if (e.tt && e.tick >= t0 - 30 * tpd()) {
+        const i = stopIndex(axis, e);
+        if (i >= 0 && !(prev && axis.loop && i === 0 && prev.i === axis.stops.length - 1)) {
+          const px = x(e.tick - e.late).toFixed(1), py = y(axis.stops[i].pos).toFixed(1);
+          plan += pprev ? `L${px},${py}` : `M${px},${py}`;
+          pprev = true;
+        } else pprev = false;
+      } else pprev = false;
+      if (e.tick < t0 - 30 * tpd()) { prev = null; continue; }
+      const i = stopIndex(axis, e);
+      if (i < 0) { prev = null; continue; }
+      let p = axis.stops[i].pos;
+      if (e.kind === 'a' && prev && prev.kind === 'd' && axis.loop && i === 0 && prev.i === axis.stops.length - 1) {
+        d += `L${x(e.tick).toFixed(1)},${y(axis.end).toFixed(1)}`;
+        pts.push([x(e.tick), y(axis.end), e]);
+        prev = null; /* wrap: continue from the top */
+      }
+      const px = x(e.tick).toFixed(1), py = y(p).toFixed(1);
+      d += prev ? `L${px},${py}` : `M${px},${py}`;
+      pts.push([+px, +py, e]);
+      prev = { kind: e.kind, i };
+    }
+    if (!d) continue;
+    const sel = ui.hoverV === vid;
+    if (plan && ui.showPlan) paths += `<path d="${plan}" fill="none" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" opacity="${ui.hoverV === null ? 0.55 : sel ? 0.9 : 0.15}"/>`;
+    paths += `<path d="${d}" fill="none" stroke="${colorVar(row.r.company)}" stroke-width="${sel ? 3 : 1.5}" stroke-linejoin="round" opacity="${ui.hoverV === null || sel ? 1 : 0.3}"/>`;
+    hits.push({ vid, unit: evs[evs.length - 1].unit, pts });
+  }
+  g += `<g clip-path="url(#sdclip)">${paths}</g>${marks}`;
+  g += `<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="String diagram of vehicles on the route over the last ${ui.windowDays} days">${g}</svg>`;
+
+  const svg = host.querySelector('svg');
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * (W / r.width), py = (ev.clientY - r.top) * (H / r.height);
+    let best = null;
+    for (const h of hits) for (let k = 1; k < h.pts.length; k++) {
+      const [ax, ay] = h.pts[k - 1], [bx, by, e] = h.pts[k];
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+      const u = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0;
+      const dist = Math.hypot(ax + u * dx - px, ay + u * dy - py);
+      if (!best || dist < best.dist) best = { dist, h, e: u < 0.5 ? h.pts[k - 1][2] : e };
+    }
+    if (!best || best.dist > 14) { if (ui.hoverV !== null) { ui.hoverV = null; stringDiagram(host, row); } $('tip').style.display = 'none'; return; }
+    if (ui.hoverV !== best.h.vid) { ui.hoverV = best.h.vid; stringDiagram(host, row); }
+    const e = best.e, veh = row.vs.find(v => v.v === best.h.vid);
+    $('tip').innerHTML = `<div class="t">${esc(veh ? veh.name : 'Vehicle ' + best.h.unit)}</div>` +
+      `<div class="r"><span class="n">${e.kind === 'a' ? 'Arrived' : 'Departed'}</span><span class="v">${esc(stationName(e.station))}</span></div>` +
+      `<div class="r"><span class="n">When</span><span class="v">${fmtDate(tickDate(e.tick))}</span></div>` +
+      (e.kind === 'd' ? `<div class="r"><span class="n">Load on departure</span><span class="v">${e.load < 0 ? '–' : e.load + '%'}</span></div><div class="r"><span class="n">Revenue at stop</span><span class="v">${full(e.income)}</span></div>` : '') +
+      (e.tt ? `<div class="r"><span class="n">Timetable</span><span class="v">${fmtLate(e.late / tpd())}</span></div>` : '');
+    showTip(ev);
+  });
+  svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverV !== null) { ui.hoverV = null; stringDiagram(host, row); } });
+}
+
+function stopTable(row) {
+  const events = state.vev.get(row.r.route) || [];
+  const t0 = state.lastTick - ui.windowDays * tpd();
+  const revenue = new Map(), departs = new Map();
+  for (const e of events) if (e.kind === 'd' && e.tick >= t0) {
+    revenue.set(e.station, (revenue.get(e.station) || 0) + e.income);
+    departs.set(e.station, (departs.get(e.station) || 0) + 1);
+  }
+  const maxRev = Math.max(1, ...revenue.values());
+  const tt = row.r.stops.some(s => s.travel >= 0 || s.wait >= 0);
+  return `<table><thead><tr><th>Stop</th><th class="barcol">Avg load on departure</th><th>Departures</th><th class="barcol">Revenue, last ${ui.windowDays} days</th>` +
+    (tt ? '<th title="Timetabled travel time to this stop, then wait at it">Timetable</th>' : '') +
+    (state.cargo ? `<th title="Cargodist link from this stop to the next (${esc((cargoData() || {}).name || '')}): monthly use of capacity; cargo waiting to take it">Link to next stop</th>` : '') + '<th title="Departures within a day of the timetable; mean lateness">On time</th></tr></thead><tbody>' +
+    row.r.stops.map((s, si, arr) => {
+      const rev = revenue.get(s.station) || 0;
+      const nxt = arr.length > 1 ? arr[(si + 1) % arr.length] : null;
+      const lk = nxt && state.cargo ? linkStat(s.station, nxt.station) : null;
+      const p = punctuality(row.r.route, s.station);
+      return `<tr><td>${esc(s.name)}</td>` +
+        `<td class="barcol"><span class="hbar"><i style="width:${Math.max(0, s.occupancy)}%"></i></span><span class="bv">${s.occupancy < 0 ? '–' : s.occupancy + '%'}</span></td>` +
+        `<td>${departs.get(s.station) || 0}</td>` +
+        `<td class="barcol"><span class="hbar"><i style="width:${(100 * Math.max(0, rev) / maxRev).toFixed(1)}%"></i></span><span class="bv">${full(rev)}</span></td>` +
+        (tt ? `<td class="nowrap">${fmtDays(s.travel)} + ${fmtDays(s.wait)}${s.dispatch >= 0 ? ' <span class="tag">dispatch</span>' : ''}</td>` : '') +
+        (state.cargo ? (lk ? `<td class="nowrap"><span style="color:${satColor(lk.capacity ? lk.usage / lk.capacity : 0)}">●</span> ${lk.capacity ? Math.round(100 * lk.usage / lk.capacity) : 0}%<div class="sub2">${full(lk.waiting)} waiting</div></td>` : '<td>–</td>') : '') +
+        `<td class="nowrap">${p.on_time < 0 ? '–' : Math.round(p.on_time) + '%'}<div class="sub2 ${p.avg_late > 1 ? 'neg' : ''}">${fmtLate(p.avg_late)}</div></td></tr>`;
+    }).join('') + '</tbody></table>';
+}
+
+function vehicleTable(row) {
+  const vs = [...row.vs].sort((a, b) => b.profit_last_year - a.profit_last_year);
+  const maxAbs = Math.max(1, ...vs.map(v => Math.abs(v.profit_last_year)));
+  return `<table><thead><tr><th>Vehicle</th><th class="barcol">Profit last year</th><th>This year</th><th>Lifetime</th><th>Age</th><th>Reliability</th></tr></thead><tbody>` +
+    vs.map(v => {
+      const w = (50 * Math.abs(v.profit_last_year) / maxAbs).toFixed(1);
+      const bar = v.profit_last_year >= 0 ? `<i class="pos" style="left:50%;width:${w}%"></i>` : `<i class="neg" style="left:${(50 - w).toFixed(1)}%;width:${w}%"></i>`;
+      return `<tr><td>${esc(v.name)}</td><td class="barcol"><span class="dbar">${bar}</span><span class="bv ${v.profit_last_year < 0 ? 'neg' : ''}">${full(v.profit_last_year)}</span></td>` +
+        `<td class="${v.profit_this_year < 0 ? 'neg' : ''}">${full(v.profit_this_year)}</td><td class="${v.profit_lifetime < 0 ? 'neg' : ''}">${full(v.profit_lifetime)}</td>` +
+        `<td>${(v.age_days / 365).toFixed(1)} y</td><td>${v.reliability}%</td></tr>`;
+    }).join('') + '</tbody></table>';
+}
+
+function renderRoutes() {
+  const rows = routesTable();
+  const row = rows.find(x => x.r.route === ui.route);
+  if (!row) { $('route-detail').hidden = true; return; }
+  $('route-detail').hidden = false;
+  $('rd-title').textContent = row.name;
+  const f = state.fleet;
+  $('rd-sub').textContent = `${companyName(row.r.company)} · ${row.vehicles} vehicles · ${row.r.stops.length} stops` +
+    (f && f.day_length_factor > 1 ? ` · day length ×${f.day_length_factor}` : '') +
+    ` · timetable: ${row.mode.toLowerCase()}` + (row.r.timetable_complete ? `, ${fmtDays(row.r.timetable_duration)} round trip` : '') +
+    (row.r.dispatch_schedules || []).map(sc => `, dispatch every ${fmtDays(sc.duration / Math.max(1, sc.slots.length))}`).join('');
+  $('rd-plan').hidden = !row.vs.some(v => v.timetable && v.timetable.started);
+  $('rd-plan-cb').checked = ui.showPlan;
+  $('rd-window').innerHTML = DAY_WINDOWS.map(d => `<button data-d="${d}" aria-pressed="${ui.windowDays === d}">${d} days</button>`).join('');
+  $('rd-window').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.windowDays = +b.dataset.d; renderRoutes(); }));
+  stringDiagram($('rd-string'), row);
+  loadProfile($('rd-profile'), row);
+  $('rd-stops').innerHTML = stopTable(row);
+  $('rd-vehicles').innerHTML = vehicleTable(row);
+}
+
+
+/* ---------- cargodist ---------- */
+/* Link saturation (monthly usage / capacity), as in the game's link graph overlay: low, busy, saturated. */
+const SAT = [[0.5, 'var(--good)', 'under 50% used'], [0.8, 'var(--warning)', '50–80%'], [Infinity, 'var(--critical)', 'over 80%']];
+const satColor = f => SAT.find(([lim]) => f < lim)[1];
+function cargoData() {
+  const cd = state.cargo;
+  if (!cd || !cd.cargos.length) return null;
+  let c = cd.cargos.find(x => x.cargo === ui.cargo);
+  if (!c) { c = cd.cargos.reduce((a, b) => (b.links.length > a.links.length ? b : a)); ui.cargo = c.cargo; }
+  return c;
+}
+/* Monthly link stats for a station pair of the selected cargo, or null. */
+function linkStat(from, to) {
+  const c = cargoData();
+  return c ? c.links.find(l => l.from === from && l.to === to) || null : null;
+}
+/* Connected networks (link graph components) of the selected cargo, ranked by how stuck they are. */
+function networks(c) {
+  const by = new Map();
+  for (const st of c.stations) {
+    if (!by.has(st.link_graph)) by.set(st.link_graph, { id: st.link_graph, stations: [], links: [] });
+    by.get(st.link_graph).stations.push(st);
+  }
+  const gOf = new Map(c.stations.map(st => [st.station, st.link_graph]));
+  for (const l of c.links) { const g = by.get(gOf.get(l.from)); if (g) g.links.push(l); }
+  for (const g of by.values()) {
+    g.stations.sort((a, b) => a.name.localeCompare(b.name));
+    g.worst = g.links.reduce((a, l) => Math.max(a, l.capacity ? l.usage / l.capacity : 0), 0);
+    g.waiting = g.stations.reduce((a, st) => a + st.waiting, 0);
+    g.planned = g.stations.reduce((a, st) => a + st.planned, 0);
+    g.owners = [...new Set(g.stations.map(st => st.owner))];
+    g.name = g.stations.slice(0, 3).map(st => st.name).join(' · ') + (g.stations.length > 3 ? ` +${g.stations.length - 3}` : '');
+  }
+  return [...by.values()].sort((a, b) => (b.worst >= 0.8) - (a.worst >= 0.8) || b.waiting - a.waiting || b.worst - a.worst);
+}
+function routeGraph(c) {
+  const r = state.fleet && state.fleet.routes.find(x => x.route === ui.route);
+  if (!r) return null;
+  for (const stop of r.stops) { const st = c.stations.find(x => x.station === stop.station); if (st) return st.link_graph; }
+  return null;
+}
+/* Trace cargodist's planned routing: from each origin, follow the per-origin splits at every station until the
+   cargo is delivered (next hop = the station itself). Gives the planned monthly flow origin -> destination. */
+function odMatrix(g) {
+  const st = new Map(g.stations.map(x => [x.station, x]));
+  const od = new Map();
+  for (const o of g.stations) {
+    const own = o.flows.find(f => f.origin === o.station);
+    if (!own) continue;
+    const total = own.via.reduce((a, [, v]) => a + v, 0);
+    const row = new Map();
+    let queue = [[o.station, total]];
+    for (let depth = 0; depth < 32 && queue.length; depth++) {
+      const next = [];
+      for (const [sid, amt] of queue) {
+        const here = st.get(sid);
+        const f = here && here.flows.find(x => x.origin === o.station);
+        if (!f) { row.set(sid, (row.get(sid) || 0) + amt); continue; }
+        const sum = f.via.reduce((a, [, v]) => a + v, 0) || 1;
+        for (const [via, v] of f.via) {
+          const part = amt * v / sum;
+          if (part < 0.01) continue;
+          if (via === sid) row.set(sid, (row.get(sid) || 0) + part); else next.push([via, part]);
+        }
+      }
+      queue = next;
+    }
+    od.set(o.station, row);
+  }
+  return od;
+}
+function cargoNetwork() {
+  const c = cargoData();
+  const hide = !c;
+  $('cn-detail').hidden = hide;
+  if (hide) {
+    $('cn-cargo').innerHTML = '';
+    $('cn-nets').innerHTML = '<div class="empty">Waiting for a cargo snapshot (<code>cargo/monthly</code>, at each month start)…</div>';
+    return;
+  }
+  const cd = state.cargo;
+  $('cn-cargo').innerHTML = cd.cargos.map(x => `<button data-c="${x.cargo}" aria-pressed="${x.cargo === c.cargo}">${esc(x.name)}</button>`).join('');
+  $('cn-cargo').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.cargo = +b.dataset.c; cargoNetwork(); renderRoutes(); }));
+  const nets = networks(c);
+  if (ui.cnFollow) { const rg = routeGraph(c); if (rg !== null) ui.cnGraph = rg; }
+  if (!nets.some(n => n.id === ui.cnGraph)) ui.cnGraph = nets.length ? nets[0].id : null;
+  $('cn-sub').textContent = `${c.name}: ${c.distribution} distribution · ${nets.length} connected networks · ${c.stations.length} stations · ${cd.date || ''}. ` +
+    'Most stuck first: networks with a link over 80% used, then by cargo waiting. Select one for details.' +
+    (c.distribution === 'manual' ? ' Manual distribution plans no flows, so only capacity, use and waiting cargo are known.' : '');
+  $('cn-nets').innerHTML = '<table class="routes"><thead><tr><th>Network</th><th>Stations</th><th class="barcol">Busiest link</th><th>Waiting</th><th>Planned / month</th></tr></thead><tbody>' +
+    nets.map(n => `<tr data-g="${n.id}" class="${n.id === ui.cnGraph ? 'sel' : ''}" tabindex="0"><td class="rname">${n.owners.map(o => `<i class="swatch" style="background:${colorVar(o)}"></i>`).join('')} ${esc(n.name)}</td>` +
+      `<td>${n.stations.length}</td><td class="barcol nowrap"><span class="hbar"><i style="width:${Math.min(100, 100 * n.worst).toFixed(1)}%;background:${satColor(n.worst)}"></i></span><span class="bv">${Math.round(100 * n.worst)}%</span></td>` +
+      `<td>${full(n.waiting)}</td><td>${full(n.planned)}</td></tr>`).join('') + '</tbody></table>';
+  $('cn-nets').querySelectorAll('tbody tr').forEach(tr => {
+    const pick = () => { ui.cnGraph = +tr.dataset.g; ui.cnFollow = false; cargoNetwork(); };
+    tr.addEventListener('click', pick);
+    tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
+  });
+
+  const g = nets.find(n => n.id === ui.cnGraph);
+  if (!g) { $('cn-detail').hidden = true; return; }
+  $('cn-title').textContent = g.name;
+  $('cn-dsub').textContent = `${g.stations.length} stations · ${g.links.length} links` + (ui.cnFollow && routeGraph(c) === g.id ? ' · the selected route\'s network' : '');
+  $('cn-view').innerHTML = [['subway', 'Subway map'], ['matrix', 'Where cargo goes'], ['map', 'Geographic']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${ui.cnView === k}">${l}</button>`).join('');
+  $('cn-view').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.cnView = b.dataset.v; cargoNetwork(); }));
+  if (ui.cnView === 'map') geoMap(c, g); else if (ui.cnView === 'matrix') flowMatrix(c, g); else subwayMap(c, g);
+
+  const st = new Map(c.stations.map(x => [x.station, x]));
+  const name = id => st.has(id) ? st.get(id).name : `Station ${id}`;
+  const links = [...g.links].sort((a, b) => (b.capacity ? b.usage / b.capacity : 0) - (a.capacity ? a.usage / a.capacity : 0) || b.usage - a.usage);
+  $('cn-links').innerHTML = `<table><thead><tr><th>Link</th><th class="barcol">Used of capacity / month</th><th title="Cargo cargodist plans to send over the link per month">Planned</th><th title="Cargo waiting at the origin to travel over this link">Waiting</th><th>Travel</th></tr></thead><tbody>` +
+    links.map(l => {
+      const f = l.capacity ? l.usage / l.capacity : 0;
+      return `<tr><td>${esc(name(l.from))} → ${esc(name(l.to))}</td><td class="barcol nowrap"><span class="hbar"><i style="width:${Math.min(100, 100 * f).toFixed(1)}%;background:${satColor(f)}"></i></span><span class="bv">${full(l.usage)} / ${full(l.capacity)}</span></td>` +
+        `<td>${full(l.planned)}</td><td>${full(l.waiting)}</td><td class="nowrap">${fmtDays(l.travel_time)}</td></tr>`;
+    }).join('') + '</tbody></table>';
+  const sts = [...g.stations].sort((a, b) => b.waiting - a.waiting);
+  $('cn-stations').innerHTML = `<table><thead><tr><th>Station</th><th>Waiting</th><th>Rating</th><th>Supply / month</th><th>Planned / month</th></tr></thead><tbody>` +
+    sts.map(x => `<tr><td><i class="swatch" style="background:${colorVar(x.owner)}"></i> ${esc(x.name)}</td><td>${full(x.waiting)}</td><td>${x.rating < 0 ? '–' : x.rating + '%'}</td><td>${full(x.supply)}</td><td>${full(x.planned)}</td></tr>`).join('') +
+    '</tbody></table>';
+}
+
+/* Origin-destination matrix of planned monthly flow. */
+function flowMatrix(c, g) {
+  $('cn-legend').innerHTML = '<span>Planned monthly flow from each origin (row) to the station where it is delivered (column), traced through cargodist\'s routing at every station. These are plans; cargo does not record its final destination.</span>';
+  if (c.distribution === 'manual') { $('cn-main').innerHTML = '<div class="empty">Manual distribution: cargodist plans no flows for this cargo.</div>'; return; }
+  const od = odMatrix(g);
+  const sts = g.stations;
+  let max = 0;
+  for (const row of od.values()) for (const v of row.values()) max = Math.max(max, v);
+  const colTot = new Map();
+  let html = '<table class="mx"><thead><tr><th class="rh">From \\ to</th>' + sts.map(x => `<th title="${esc(x.name)}">${esc(x.name)}</th>`).join('') + '<th>Total</th></tr></thead><tbody>';
+  for (const o of sts) {
+    const row = od.get(o.station) || new Map();
+    let tot = 0;
+    html += `<tr><th class="rh">${esc(o.name)}</th>` + sts.map(d => {
+      const v = row.get(d.station) || 0;
+      tot += v; colTot.set(d.station, (colTot.get(d.station) || 0) + v);
+      if (d.station === o.station && v < 0.5) return '<td style="color:var(--text-secondary)">–</td>';
+      const a = max ? Math.round(85 * v / max) : 0;
+      return `<td style="background:color-mix(in srgb, var(--series-1) ${a}%, transparent);${a > 50 ? 'color:#fff' : ''}" title="${esc(o.name)} → ${esc(d.name)}: ${Math.round(v)} / month">${v < 0.5 ? '' : Math.round(v)}</td>`;
+    }).join('') + `<td><b>${Math.round(tot)}</b></td></tr>`;
+  }
+  html += '<tr><th class="rh">Total</th>' + sts.map(d => `<td><b>${Math.round(colTot.get(d.station) || 0)}</b></td>`).join('') + '<td></td></tr></tbody></table>';
+  $('cn-main').innerHTML = `<div class="tablewrap">${html}</div>`;
+}
+
+/* Geographic view of one network, rotated to match the game's isometric view (north at the top). */
+function geoMap(c, g) {
+  const host = $('cn-main');
+  $('cn-legend').innerHTML = SAT.map(([, col, label]) => `<span><i class="lk" style="border-color:${col}"></i>${label}</span>`).join('') +
+    '<span>Line width: capacity · circle: cargo waiting, in the owner\'s colour · drawn as in the game\'s view</span>';
+  const st = new Map(c.stations.map(x => [x.station, x]));
+  const shown = g.stations, shownIds = new Set(shown.map(x => x.station));
+  const iso = x => ({ X: (x.y - x.x), Y: (x.x + x.y) / 2 });
+  const P = new Map(shown.map(x => [x.station, iso(x)]));
+  const Xs = [...P.values()].map(p => p.X), Ys = [...P.values()].map(p => p.Y);
+  const x0 = Math.min(...Xs) - 2, x1 = Math.max(...Xs) + 2, y0 = Math.min(...Ys) - 1, y1 = Math.max(...Ys) + 1;
+  const W = Math.max(260, host.clientWidth);
+  const side = Math.min(160, W / 4);
+  const k = Math.min((W - 2 * side) / (x1 - x0), 260 / (y1 - y0));
+  const H = Math.round((y1 - y0) * k + 40);
+  const ox = (W - (x1 - x0) * k) / 2;
+  const px = x => ox + (P.get(x.station).X - x0) * k, py = x => 20 + (P.get(x.station).Y - y0) * k;
+  const maxCap = Math.max(1, ...g.links.map(l => l.capacity));
+  const maxWait = Math.max(1, ...shown.map(x => x.waiting));
+  let out = '';
+  const hits = [];
+  for (const l of g.links) {
+    const a = st.get(l.from), b = st.get(l.to);
+    if (!a || !b || !shownIds.has(l.to)) continue;
+    let ax = px(a), ay = py(a), bx = px(b), by = py(b);
+    const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
+    ax += nx * 5; ay += ny * 5; bx += nx * 5; by += ny * 5; /* each direction on its own side */
+    const f = l.capacity ? l.usage / l.capacity : 0, sel = ui.hoverLink === l;
+    out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${satColor(f)}" stroke-width="${(2 + 6 * Math.sqrt(l.capacity / maxCap)) * (sel ? 1.5 : 1)}" stroke-linecap="round" opacity="${ui.hoverLink && !sel ? 0.4 : 0.9}"/>`;
+    hits.push({ kind: 'l', l, ax, ay, bx, by });
+  }
+  /* Labels: try right, left, above, below; skip one that would overlap (the tooltip still names it). */
+  const boxes = [];
+  const overlaps = b => boxes.some(o => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  for (const x of shown) { const r = 4 + 12 * Math.sqrt(x.waiting / maxWait); boxes.push({ x0: px(x) - r, x1: px(x) + r, y0: py(x) - r, y1: py(x) + r }); }
+  for (const x of [...shown].sort((a, b) => b.waiting - a.waiting)) {
+    const r = 4 + 12 * Math.sqrt(x.waiting / maxWait), w = 6.2 * x.name.length, cx = px(x), cy = py(x);
+    const opts = [[cx + r + 6, cy + 4, 'start'], [cx - r - 6, cy + 4, 'end'], [cx, cy - r - 6, 'middle'], [cx, cy + r + 14, 'middle']];
+    for (const [tx, ty, anchor] of opts) {
+      const x0 = anchor === 'start' ? tx : anchor === 'end' ? tx - w : tx - w / 2;
+      const b = { x0, x1: x0 + w, y0: ty - 11, y1: ty + 3 };
+      if (b.x0 < 0 || b.x1 > W || b.y0 < 0 || b.y1 > H || overlaps(b)) continue;
+      boxes.push(b);
+      out += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" style="fill:var(--text-primary)">${esc(x.name)}</text>`;
+      break;
+    }
+  }
+  for (const x of shown) {
+    const r = 4 + 12 * Math.sqrt(x.waiting / maxWait);
+    out += `<circle cx="${px(x).toFixed(1)}" cy="${py(x).toFixed(1)}" r="${r.toFixed(1)}" fill="${colorVar(x.owner)}" fill-opacity="0.85" stroke="var(--surface-1)" stroke-width="1"/>`;
+    hits.push({ kind: 's', s: x, x: px(x), y: py(x), r });
+  }
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Map of the network; the tables below list its links and stations">${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
+  const svg = host.querySelector('svg');
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const rc = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    let best = null;
+    for (const h of hits) {
+      let d;
+      if (h.kind === 's') d = Math.max(0, Math.hypot(h.x - mx, h.y - my) - h.r) - 2;
+      else {
+        const dx = h.bx - h.ax, dy = h.by - h.ay, L = dx * dx + dy * dy;
+        const u = L ? Math.max(0, Math.min(1, ((mx - h.ax) * dx + (my - h.ay) * dy) / L)) : 0;
+        d = Math.hypot(h.ax + u * dx - mx, h.ay + u * dy - my);
+      }
+      if (!best || d < best.d) best = { d, h };
+    }
+    const hl = best && best.d < 8 && best.h.kind === 'l' ? best.h.l : null;
+    if (hl !== ui.hoverLink) { ui.hoverLink = hl; geoMap(c, g); }
+    if (!best || best.d > 8) { $('tip').style.display = 'none'; return; }
+    const row = (n, v) => `<div class="r"><span class="n">${n}</span><span class="v">${v}</span></div>`;
+    $('tip').innerHTML = best.h.kind === 's' ? stationTip(best.h.s, row) : `<div class="t">${esc(st.get(best.h.l.from).name)} → ${esc(st.get(best.h.l.to).name)}</div>` + linkRows(best.h.l, row);
+    showTip(ev);
+  });
+  svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverLink) { ui.hoverLink = null; geoMap(c, g); } });
+}
+/* ---------- subway map ---------- */
+let downloadsApi = null;
+if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { downloadsApi = d; }, () => {});
+/* Directions at 45 degree steps, clockwise from east (screen y runs down). */
+const OCT = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const octDiff = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
+
+/*
+ * Schematic layout of one network, like a subway map: every station once, lines at 0/45/90 degrees,
+ * stops evenly spaced. A spanning tree grows from the station most lines call at; each link takes the
+ * free 45 degree direction nearest its real bearing (in the game's view), and a line running through a
+ * station prefers to carry straight on. Links left over (loops) are drawn with one bend.
+ */
+function subwayLayout(c, g) {
+  const inG = new Set(g.stations.map(s => s.station));
+  const st = new Map(g.stations.map(s => [s.station, s]));
+  const types = new Map();
+  for (const v of state.fleet.vehicles) if (!types.has(v.route)) types.set(v.route, v.type);
+  let lines = state.fleet.routes.filter(r => r.stops.length >= 2 && r.stops.every(s => inG.has(s.station)))
+    .map(r => ({ route: r.route, company: r.company, rail: types.get(r.route) === 'train', stops: r.stops.map(s => s.station), names: r.stops.map(s => s.name) }));
+  lines.sort((a, b) => (b.rail - a.rail) || a.route - b.route);
+  lines.forEach((l, i) => { l.index = i; l.colour = `var(--series-${(i % SERIES) + 1})`; });
+  const edges = new Map(), adj = new Map();
+  const ekey = (a, b) => a < b ? `${a}-${b}` : `${b}-${a}`;
+  const addEdge = (a, b, l) => {
+    if (a === b) return;
+    const k = ekey(a, b);
+    if (!edges.has(k)) edges.set(k, { a: Math.min(a, b), b: Math.max(a, b), lines: [] });
+    const e = edges.get(k);
+    if (!e.lines.includes(l)) e.lines.push(l);
+    for (const [x, y] of [[a, b], [b, a]]) { if (!adj.has(x)) adj.set(x, new Set()); adj.get(x).add(y); }
+  };
+  for (const l of lines) {
+    for (let i = 0; i + 1 < l.stops.length; i++) addEdge(l.stops[i], l.stops[i + 1], l);
+    if (!l.rail && l.stops.length >= 3) addEdge(l.stops[l.stops.length - 1], l.stops[0], l);
+  }
+  const nodes = [...adj.keys()];
+  const linesAt = new Map(nodes.map(n => [n, new Set()]));
+  for (const e of edges.values()) for (const l of e.lines) { linesAt.get(e.a).add(l); linesAt.get(e.b).add(l); }
+  const geo = n => { const s = st.get(n); return [s.y - s.x, (s.x + s.y) / 2]; };
+  const bearing = (u, w) => { const [ux, uy] = geo(u), [wx, wy] = geo(w); return ((Math.round(Math.atan2(wy - uy, wx - ux) / (Math.PI / 4)) % 8) + 8) % 8; };
+  const tiles = (u, w) => { const a = st.get(u), b = st.get(w); return Math.abs(a.x - b.x) + Math.abs(a.y - b.y); };
+
+  const pos = new Map(), used = new Map(), dirOf = new Map(), tree = new Set();
+  const free = p => [...pos.values()].every(q => Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.9);
+  const placeFrom = (root, at) => {
+    pos.set(root, at); used.set(root, new Set());
+    const queue = [root];
+    while (queue.length) {
+      const u = queue.shift();
+      const next = [...adj.get(u)].filter(w => !pos.has(w))
+        .sort((a, b) => [...linesAt.get(b)].filter(l => l.rail).length - [...linesAt.get(a)].filter(l => l.rail).length || tiles(u, a) - tiles(u, b));
+      for (const w of next) {
+        const pref = bearing(u, w);
+        /* A line coming into u that carries on to w would rather run straight through. */
+        let inDir = null;
+        for (const l of edges.get(ekey(u, w)).lines) {
+          const i = l.stops.indexOf(u), j = l.stops.indexOf(w);
+          const prev = j === i + 1 ? l.stops[i - 1] : j === i - 1 ? l.stops[i + 1] : undefined;
+          if (prev !== undefined && dirOf.has(`${prev}>${u}`)) { inDir = dirOf.get(`${prev}>${u}`); break; }
+        }
+        const order = [0, 1, 2, 3, 4, 5, 6, 7].sort((a, b) => {
+          const sa = octDiff(a, pref) + (inDir === null ? 0 : 0.6 * octDiff(a, inDir));
+          const sb = octDiff(b, pref) + (inDir === null ? 0 : 0.6 * octDiff(b, inDir));
+          return sa - sb;
+        });
+        /* Even spacing, not scale: a rail link is two steps, a bus link one. */
+        const want = edges.get(ekey(u, w)).lines.some(l => l.rail) ? 2 : 1;
+        let placed = false;
+        for (const d of order) {
+          if (used.get(u).has(d)) continue;
+          for (let len = want; len <= want + 4 && !placed; len++) {
+            const p = [pos.get(u)[0] + OCT[d][0] * len, pos.get(u)[1] + OCT[d][1] * len];
+            if (!free(p)) continue;
+            pos.set(w, p); used.get(u).add(d); used.set(w, new Set([(d + 4) % 8]));
+            dirOf.set(`${u}>${w}`, d); dirOf.set(`${w}>${u}`, (d + 4) % 8);
+            tree.add(ekey(u, w)); queue.push(w); placed = true;
+          }
+          if (placed) break;
+        }
+        if (!placed) { /* crowded: put it further out, anywhere free */
+          for (let len = 2; !placed; len++) for (const d of order) {
+            const p = [pos.get(u)[0] + OCT[d][0] * len, pos.get(u)[1] + OCT[d][1] * len];
+            if (free(p)) { pos.set(w, p); used.set(w, new Set()); tree.add(ekey(u, w)); queue.push(w); placed = true; break; }
+          }
+        }
+      }
+    }
+  };
+  /* Start from the station most lines call at; a network can have more than one component of routes. */
+  const byLines = [...nodes].sort((a, b) => linesAt.get(b).size - linesAt.get(a).size || adj.get(b).size - adj.get(a).size);
+  let ox = 0;
+  for (const n of byLines) {
+    if (pos.has(n)) continue;
+    placeFrom(n, [ox, 0]);
+    ox = Math.max(...[...pos.values()].map(p => p[0])) + 3;
+  }
+  /* Each link's course: straight for the tree, else diagonal then straight (one bend). */
+  for (const [k, e] of edges) {
+    const pa = pos.get(e.a), pb = pos.get(e.b);
+    if (tree.has(k) || pa[0] === pb[0] || pa[1] === pb[1] || Math.abs(pa[0] - pb[0]) === Math.abs(pa[1] - pb[1])) { e.path = [pa, pb]; continue; }
+    const dx = pb[0] - pa[0], dy = pb[1] - pa[1], m = Math.min(Math.abs(dx), Math.abs(dy));
+    e.path = [pa, [pa[0] + Math.sign(dx) * m, pa[1] + Math.sign(dy) * m], pb];
+  }
+  return { lines, edges: [...edges.values()], nodes, pos, linesAt, st };
+}
+
+function offsetPath(pts, d) {
+  if (!d) return pts;
+  const n = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; };
+  return pts.map((p, i) => {
+    const n1 = i > 0 ? n(pts[i - 1], p) : null, n2 = i < pts.length - 1 ? n(p, pts[i + 1]) : null;
+    if (!n1) return [p[0] + n2[0] * d, p[1] + n2[1] * d];
+    if (!n2) return [p[0] + n1[0] * d, p[1] + n1[1] * d];
+    const mx = n1[0] + n2[0], my = n1[1] + n2[1], dot = (mx * n1[0] + my * n1[1]) || 1;
+    return [p[0] + mx * d / dot, p[1] + my * d / dot];
+  });
+}
+/* A polyline with its corners rounded. */
+function roundedD(pts, r) {
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [a, b, c2] = [pts[i - 1], pts[i], pts[i + 1]];
+    const la = Math.hypot(b[0] - a[0], b[1] - a[1]), lc = Math.hypot(c2[0] - b[0], c2[1] - b[1]);
+    const k1 = Math.min(r, la / 2) / la, k2 = Math.min(r, lc / 2) / lc;
+    const p1 = [b[0] - (b[0] - a[0]) * k1, b[1] - (b[1] - a[1]) * k1], p2 = [b[0] + (c2[0] - b[0]) * k2, b[1] + (c2[1] - b[1]) * k2];
+    d += `L${p1[0].toFixed(1)},${p1[1].toFixed(1)}Q${b[0].toFixed(1)},${b[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  const z = pts[pts.length - 1];
+  return d + `L${z[0].toFixed(1)},${z[1].toFixed(1)}`;
+}
+
+function subwayMap(c, g) {
+  const host = $('cn-main');
+  const L = subwayLayout(c, g);
+  if (!L.lines.length) { $('cn-legend').innerHTML = ''; host.innerHTML = '<div class="empty">No routes run entirely within this network.</div>'; return; }
+  const U = 84, WR = 6, WB = 3.5, GAP = 2;
+  const width = l => l.rail ? WR : WB;
+  const xs = [...L.pos.values()].map(p => p[0]), ys = [...L.pos.values()].map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const padX = 170, padY = 50;
+  const W = Math.max(host.clientWidth || 600, (maxX - minX) * U + 2 * padX);
+  const H = (maxY - minY) * U + 2 * padY;
+  const ox = (W - (maxX - minX) * U) / 2;
+  const P = p => [ox + (p[0] - minX) * U, padY + (p[1] - minY) * U];
+  let out = '';
+  const segs = []; /* for label placement and hovering */
+  /* Lines: per link, side by side when several share it, bus feeders under rail. */
+  const drawn = [...L.edges].sort((a, b) => Math.min(...a.lines.map(l => l.rail ? 0 : 1)) - Math.min(...b.lines.map(l => l.rail ? 0 : 1))).reverse();
+  for (const e of drawn) {
+    const pts = e.path.map(P);
+    const ls = [...e.lines].sort((a, b) => a.index - b.index);
+    const total = ls.reduce((a, l) => a + width(l), 0) + GAP * (ls.length - 1);
+    let at = -total / 2;
+    const sel = ui.hoverEdge === e;
+    for (const l of ls) {
+      const off = at + width(l) / 2;
+      at += width(l) + GAP;
+      out += `<path d="${roundedD(offsetPath(pts, off), 26)}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${ui.hoverEdge && !sel ? 0.35 : 1}"/>`;
+    }
+    for (let i = 0; i + 1 < pts.length; i++) segs.push({ e, a: pts[i], b: pts[i + 1] });
+  }
+  /* Stations: an interchange (two or more lines) is one white disc ringed in ink; a stop is a small tick-ring in its line's colour. */
+  const boxes = [];
+  const stationR = new Map();
+  for (const n of L.nodes) {
+    const [x, y] = P(L.pos.get(n));
+    const ls = [...L.linesAt.get(n)];
+    const inter = ls.length > 1;
+    const maxW = Math.max(...L.edges.filter(e => e.a === n || e.b === n).map(e => e.lines.reduce((a, l) => a + width(l), 0) + GAP * (e.lines.length - 1)));
+    const r = inter ? Math.max(8, maxW / 2 + 4) : Math.max(5, maxW / 2 + 2);
+    stationR.set(n, r);
+    out += inter
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="3"/>`
+      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="${ls[0].colour}" stroke-width="3"/>`;
+    boxes.push({ x0: x - r, x1: x + r, y0: y - r, y1: y + r });
+  }
+  /* Labels: of eight spots round the station, the first that crosses no line or other label. */
+  const hitsSeg = b => segs.some(s => {
+    for (let t = 0; t <= 1; t += 0.05) { const x = s.a[0] + (s.b[0] - s.a[0]) * t, y = s.a[1] + (s.b[1] - s.a[1]) * t; if (x > b.x0 - 4 && x < b.x1 + 4 && y > b.y0 - 4 && y < b.y1 + 4) return true; }
+    return false;
+  });
+  const overlap = b => boxes.some(o => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  const order = [...L.nodes].sort((a, b) => L.linesAt.get(b).size - L.linesAt.get(a).size);
+  for (const n of order) {
+    const [x, y] = P(L.pos.get(n));
+    const s = L.st.get(n), inter = L.linesAt.get(n).size > 1, r = stationR.get(n);
+    const w = s.name.length * (inter ? 7.4 : 6.8), h = 14, gap = r + 7;
+    const spots = [[gap, 4, 'start'], [-gap, 4, 'end'], [0, -gap - 2, 'middle'], [0, gap + 12, 'middle'],
+      [gap * 0.8, -gap * 0.8, 'start'], [-gap * 0.8, -gap * 0.8, 'end'], [gap * 0.8, gap * 0.8 + 8, 'start'], [-gap * 0.8, gap * 0.8 + 8, 'end']];
+    let best = null;
+    for (const [dx, dy, anchor] of spots) {
+      const tx = x + dx, ty = y + dy, x0 = anchor === 'start' ? tx : anchor === 'end' ? tx - w : tx - w / 2;
+      const b = { x0, x1: x0 + w, y0: ty - h + 3, y1: ty + 3 };
+      const bad = (hitsSeg(b) ? 2 : 0) + (overlap(b) ? 3 : 0) + (b.x0 < 0 || b.x1 > W ? 5 : 0);
+      if (!best || bad < best.bad) best = { bad, tx, ty, anchor, b };
+      if (!bad) break;
+    }
+    boxes.push(best.b);
+    out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}">${esc(s.name)}</text>`;
+  }
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Subway-style map of the network: ${L.lines.length} lines, ${L.nodes.length} stations; the tables below list its links and stations">` +
+    `<rect width="${W}" height="${H}" fill="var(--surface-1)"/>${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
+
+  const owner = l => companyName(l.company);
+  const lineName = l => `${l.names[0]} – ${l.names.length === 2 || l.rail ? l.names[l.names.length - 1] : l.names[1] + ' loop'}`;
+  $('cn-legend').innerHTML = L.lines.map(l => `<span><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${l.rail ? 'Rail' : 'Bus'}: ${esc(lineName(l))} <span style="color:var(--text-secondary)">(${esc(owner(l))})</span></span>`).join('') +
+    `<span><button id="cn-svg">Download SVG</button></span>`;
+  $('cn-svg').addEventListener('click', () => {
+    const svg = host.querySelector('svg').cloneNode(true);
+    svg.querySelector('.hit').remove();
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('font-family', 'system-ui, -apple-system, "Segoe UI", sans-serif');
+    svg.setAttribute('width', svg.viewBox.baseVal.width);
+    const text = new XMLSerializer().serializeToString(svg).replace(/var\((--[\w-]+)\)/g, (_, v) => css(v) || '#000');
+    const filename = `network-${g.id}.svg`;
+    /* Inside the Claude artifact viewer a page saves files through its downloads capability. */
+    if (downloadsApi) { downloadsApi.save({ filename, data: text }).catch(e => { if (e && e.code !== 'declined') setStatus('bad', 'Could not save the SVG here'); }); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+    a.download = filename;
+    a.click();
+  });
+
+  const svg = host.querySelector('svg');
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const rc = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    let near = null;
+    for (const n of L.nodes) { const [x, y] = P(L.pos.get(n)); const d = Math.hypot(x - mx, y - my) - stationR.get(n); if (d < 6 && (!near || d < near.d)) near = { d, n }; }
+    let ne = null;
+    if (!near) for (const sg of segs) {
+      const dx = sg.b[0] - sg.a[0], dy = sg.b[1] - sg.a[1], LL = dx * dx + dy * dy;
+      const u = LL ? Math.max(0, Math.min(1, ((mx - sg.a[0]) * dx + (my - sg.a[1]) * dy) / LL)) : 0;
+      const d = Math.hypot(sg.a[0] + u * dx - mx, sg.a[1] + u * dy - my);
+      if (d < 10 && (!ne || d < ne.d)) ne = { d, e: sg.e };
+    }
+    const he = ne ? ne.e : null;
+    if (he !== ui.hoverEdge) { ui.hoverEdge = he; subwayMap(c, g); }
+    const row = (k, v) => `<div class="r"><span class="n">${k}</span><span class="v">${v}</span></div>`;
+    if (near) { $('tip').innerHTML = stationTip(L.st.get(near.n), row) + row('Lines', L.linesAt.get(near.n).size); showTip(ev); return; }
+    if (he) {
+      const A = L.st.get(he.a).name, B = L.st.get(he.b).name;
+      let html = `<div class="t">${esc(A)} ↔ ${esc(B)}</div>` + row('Lines', he.lines.map(l => (l.rail ? 'Rail' : 'Bus')).join(', '));
+      for (const [f, t, nf, nt] of [[he.a, he.b, A, B], [he.b, he.a, B, A]]) {
+        const lk = c.links.find(x => x.from === f && x.to === t);
+        if (lk) html += `<div class="r"><span class="n"><b>${esc(nf)} → ${esc(nt)}</b></span><span class="v"></span></div>` + linkRows(lk, row);
+      }
+      $('tip').innerHTML = html; showTip(ev); return;
+    }
+    $('tip').style.display = 'none';
+  });
+  svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverEdge) { ui.hoverEdge = null; subwayMap(c, g); } });
+}
+
+function stationTip(x, row) {
+  return `<div class="t">${esc(x.name)}</div>` + row('Owner', esc(companyName(x.owner))) + row('Waiting', full(x.waiting)) +
+    row('Rating', x.rating < 0 ? '–' : x.rating + '%') + row('Supply / month', full(x.supply)) + row('Planned flow / month', full(x.planned));
+}
+
+/* Load profile of a route: the link to the next stop as capacity / use / plan bars, cargo waiting under each stop. */
+function loadProfile(host, row) {
+  const c = cargoData();
+  if (!c) { host.innerHTML = '<div class="empty">No cargo snapshot yet (<code>cargo/monthly</code>, at each month start).</div>'; return; }
+  const st = new Map(c.stations.map(x => [x.station, x]));
+  const stops = row.r.stops;
+  if (stops.length < 2) { host.innerHTML = '<div class="empty">The route needs two stops.</div>'; return; }
+  const segs = stops.map((s, i) => ({ from: s, to: stops[(i + 1) % stops.length], l: linkStat(s.station, stops[(i + 1) % stops.length].station) }));
+  const n = stops.length;
+  const W = Math.max(260, host.clientWidth);
+  const m = { l: 16, r: 16 }, iw = W - m.l - m.r, colW = iw / n;
+  const top = 28, ht = 130, base = top + ht, nameY = base + 18, wTop = base + 30, wh = 60, H = wTop + wh + 22;
+  const maxCap = Math.max(1, ...segs.map(sg => sg.l ? Math.max(sg.l.capacity, sg.l.usage, sg.l.planned) : 0));
+  const waitOf = s => { const x = st.get(s.station); return x ? x.waiting : 0; };
+  const maxWait = Math.max(1, ...stops.map(waitOf));
+  let g = `<line x1="${m.l}" x2="${W - m.r}" y1="${base}" y2="${base}" stroke="var(--axis)"/>`;
+  const hits = [];
+  segs.forEach((sg, i) => {
+    const cx = m.l + colW * (i + 0.5), bw = Math.min(70, colW * 0.5);
+    if (!sg.l) {
+      g += `<text x="${cx}" y="${base - 6}" text-anchor="middle">no link</text>`;
+    } else {
+      const h = v => ht * v / maxCap, f = sg.l.capacity ? sg.l.usage / sg.l.capacity : 0;
+      g += `<rect x="${cx - bw / 2}" y="${base - h(sg.l.capacity)}" width="${bw}" height="${h(sg.l.capacity)}" fill="none" stroke="var(--axis)" stroke-width="1.5"/>`;
+      g += `<rect x="${cx - bw / 2}" y="${base - h(sg.l.usage)}" width="${bw}" height="${h(sg.l.usage)}" fill="${satColor(f)}" opacity="${ui.hoverSeg === null || ui.hoverSeg === i ? 0.9 : 0.4}"/>`;
+      if (sg.l.planned) g += `<line x1="${cx - bw / 2 - 4}" x2="${cx + bw / 2 + 4}" y1="${base - h(sg.l.planned)}" y2="${base - h(sg.l.planned)}" stroke="var(--surface-1)" stroke-width="3"/><line x1="${cx - bw / 2 - 4}" x2="${cx + bw / 2 + 4}" y1="${base - h(sg.l.planned)}" y2="${base - h(sg.l.planned)}" stroke="var(--text-primary)" stroke-width="1.5"/>`;
+      g += `<text x="${cx}" y="${base - h(Math.max(sg.l.capacity, sg.l.usage, sg.l.planned)) - 6}" text-anchor="middle" style="fill:var(--text-primary)">${Math.round(100 * f)}%</text>`;
+    }
+    hits.push({ i, x0: cx - colW / 2, x1: cx + colW / 2, sg });
+  });
+  /* Stops: dot on the baseline at each column edge, the first repeated at the end. */
+  const pts = stops.map((s, i) => [s, m.l + colW * i]).concat([[stops[0], m.l + iw]]);
+  pts.forEach(([s, x], i) => {
+    const maxChars = Math.max(6, Math.floor(colW / 7));
+    const label = s.name.length > maxChars ? s.name.slice(0, maxChars - 1) + '…' : s.name;
+    const anchor = i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle';
+    g += `<circle cx="${x}" cy="${base}" r="4" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="1.5"/>`;
+    g += `<text x="${x}" y="${nameY}" text-anchor="${anchor}" style="fill:var(--text-primary)"><title>${esc(s.name)}</title>${esc(label)}</text>`;
+    if (i === pts.length - 1) return; /* waiting drawn once per stop */
+    const w = waitOf(s), next = stops[(i + 1) % n], lk = linkStat(s.station, next.station);
+    const onRoute = lk ? Math.min(w, lk.waiting) : 0, bw = Math.min(26, colW * 0.25);
+    const bx = i === 0 ? x : x - bw / 2;
+    const hw = v => wh * v / maxWait;
+    g += `<rect x="${bx}" y="${wTop}" width="${bw}" height="${hw(w)}" fill="var(--series-1)" opacity="0.3"/>`;
+    g += `<rect x="${bx}" y="${wTop}" width="${bw}" height="${hw(onRoute)}" fill="var(--series-1)"/>`;
+    g += `<text x="${bx + bw + 4}" y="${wTop + 11}" text-anchor="start">${full(w)} waiting</text>`;
+  });
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Load profile of the route: link use against capacity between consecutive stops, and cargo waiting at each stop; the stops table lists the same figures">${g}<rect class="hit" x="0" y="0" width="${W}" height="${base}" fill="transparent"/></svg>`;
+  const svg = host.querySelector('svg');
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const rc = svg.getBoundingClientRect(), mx = (ev.clientX - rc.left) * (W / rc.width);
+    const h = hits.find(x => mx >= x.x0 && mx < x.x1);
+    const idx = h ? h.i : null;
+    if (idx !== ui.hoverSeg) { ui.hoverSeg = idx; loadProfile(host, row); }
+    if (!h || !h.sg.l) { $('tip').style.display = 'none'; return; }
+    const r = (nm, v) => `<div class="r"><span class="n">${nm}</span><span class="v">${v}</span></div>`;
+    $('tip').innerHTML = `<div class="t">${esc(h.sg.from.name)} → ${esc(h.sg.to.name)}</div>` + linkRows(h.sg.l, r);
+    showTip(ev);
+  });
+  svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverSeg !== null) { ui.hoverSeg = null; loadProfile(host, row); } });
+}
+function linkRows(l, row) {
+  const f = l.capacity ? l.usage / l.capacity : 0;
+  return row('Capacity / month', full(l.capacity)) + row('Used / month', `${full(l.usage)} (${Math.round(100 * f)}%)`) +
+    row('Planned flow / month', full(l.planned)) + row('Waiting to go this way', full(l.waiting)) + row('Travel time', fmtDays(l.travel_time));
+}
+
+/* Render at most four times a second: a fast-forwarded server can send thousands of events per second. */
+let pending = false;
+function scheduleRender() { if (!pending) { pending = true; setTimeout(() => requestAnimationFrame(() => { pending = false; render(); }), 250); } }
+function render() {
+  kpis();
+  lineChart($('ch-money'), $('lg-money'), seriesFor(c => c.money), compact);
+  lineChart($('ch-vehicles'), $('lg-vehicles'), seriesFor(c => Object.values(c.vehicles).reduce((a, b) => a + b, 0)), v => String(v));
+  lineChart($('ch-income'), $('lg-income'), seriesFor(c => c.last_quarter ? c.last_quarter.income : 0), compact);
+  barChart($('ch-cmds'));
+  table();
+  renderRoutes();
+  cargoNetwork();
+  feed();
+}
+
+/* ---------- wiring ---------- */
+$('feedctl').innerHTML = Object.entries(FEED_KINDS).map(([k, label]) =>
+  `<label><input type="checkbox" data-k="${k}" ${feedShow[k] ? 'checked' : ''}> ${label}</label>`).join('');
+$('feedctl').addEventListener('change', ev => { feedShow[ev.target.dataset.k] = ev.target.checked; feed(); });
+$('rd-plan-cb').addEventListener('change', ev => { ui.showPlan = ev.target.checked; renderRoutes(); });
+$('connect').addEventListener('click', connect);
+$('reset').addEventListener('click', () => { resetState(); render(); });
+$('file').addEventListener('change', ev => { const f = ev.target.files[0]; if (f) f.text().then(replay); });
+window.addEventListener('resize', scheduleRender);
+
+const params = new URLSearchParams(location.search);
+if (params.get('url')) $('url').value = params.get('url');
+if (params.get('prefix')) $('prefix').value = params.get('prefix');
+render();
+if (params.get('connect') === '1') connect();
+/* Hook for tests and embedding: window.ottdReplay(text) */
+window.ottdReplay = replay;
+</script>
+</body>
+</html>

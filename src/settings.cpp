@@ -2015,6 +2015,26 @@ void SetDefaultCompanySettings(CompanyID cid)
 }
 
 /**
+ * Change a company setting of any company from the server console.
+ * The change is sent as a command on behalf of that company, so it is applied in sync on every client.
+ * @param cid The company.
+ * @param name Setting name, with or without the "company." prefix.
+ * @param value New value, or nullopt to only report the current value.
+ * @param[out] current Current value of the setting.
+ * @return False if no integer company setting has that name.
+ */
+bool ConsoleCompanySetting(CompanyID cid, std::string_view name, std::optional<int32_t> value, int32_t &current)
+{
+	const SettingDesc *sd = GetCompanySettingFromName(name);
+	if (sd == nullptr || !sd->IsIntSetting()) return false;
+	current = sd->AsIntSetting()->Read(&Company::Get(cid)->settings);
+	if (value.has_value()) {
+		NetworkSendCommand<Commands::ChangeCompanySetting>({}, ChangeSettingCmdData::Make(sd->name, *value), (StringID)0, CommandCallback::None, 0, cid);
+	}
+	return true;
+}
+
+/**
  * Sync all company settings in a multiplayer game.
  */
 void SyncCompanySettings()

@@ -50,6 +50,7 @@
 #endif
 #include <tuple>
 
+#include "network_mqtt.h"
 #include "table/strings.h"
 
 #include "../safeguards.h"
@@ -1241,6 +1242,7 @@ void NetworkBackgroundLoop()
 	NetworkGameSocketHandler::ProcessDeferredDeletions();
 
 	NetworkBackgroundUDPLoop();
+	NetworkMqttLoop();
 }
 
 void RecordSyncEventData(NetworkSyncRecordEvents event)
@@ -1556,6 +1558,7 @@ void NetworkStartUp()
 void NetworkShutDown()
 {
 	NetworkDisconnect();
+	NetworkMqttDisconnect();
 	NetworkHTTPUninitialize();
 	NetworkUDPClose();
 

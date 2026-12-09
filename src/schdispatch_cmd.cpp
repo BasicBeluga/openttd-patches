@@ -1138,3 +1138,51 @@ uint32_t WrapTickToScheduledDispatchRange(StateTicks base, uint32_t duration, St
 		return static_cast<uint32_t>((value - base).base());
 	}
 }
+
+/**
+ * Server console helper: give every route (shared order list) of a company that has no dispatch schedule yet
+ * one schedule with evenly spaced departure slots at its first station order, and enable scheduled dispatch.
+ * Each step is sent as a normal command on behalf of the company, so it is applied in sync on every client.
+ * Routes whose vehicles use timetable auto-separation are skipped: the two are mutually exclusive.
+ * @param cid The company.
+ * @param period_days Length of the repeating schedule, in days.
+ * @param departures Slots per period, or 0 for one per vehicle on the route.
+ * @param[out] skipped Number of routes skipped because of auto-separation.
+ * @return Number of routes given a schedule.
+ */
+uint ConsoleScheduledDispatchForCompany(CompanyID cid, uint period_days, uint departures, uint &skipped)
+{
+	uint count = 0;
+	skipped = 0;
+	const uint32_t duration = period_days * DAY_TICKS * DayLengthFactor();
+	const StateTicks start{((_state_ticks.base() / duration) + 1) * duration};
+	for (const Vehicle *v : Vehicle::Iterate()) {
+		if (v->owner != cid || !v->IsPrimaryVehicle() || v->orders == nullptr) continue;
+		if (v->FirstShared() != v) continue; // one vehicle per route
+		if (v->orders->GetScheduledDispatchScheduleCount() > 0) continue;
+		if (v->vehicle_flags.Test(VehicleFlag::TimetableSeparation)) {
+			skipped++;
+			continue;
+		}
+
+		int first_station = -1;
+		for (VehicleOrderID i = 0; i < v->GetNumOrders(); i++) {
+			if (v->GetOrder(i)->IsType(OT_GOTO_STATION)) {
+				first_station = i;
+				break;
+			}
+		}
+		if (first_station < 0) continue;
+
+		const uint n = std::max<uint>(1, departures != 0 ? departures : v->orders->GetNumVehicles());
+		const uint32_t spacing = std::max<uint32_t>(1, duration / n);
+		const uint32_t index = 0;
+		NetworkSendCommand<Commands::SchDispatchAddNewSchedule>({}, CmdPayload<Commands::SchDispatchAddNewSchedule>::Make(v->index, start, duration), (StringID)0, CommandCallback::None, 0, cid);
+		NetworkSendCommand<Commands::SchDispatchAdd>({}, CmdPayload<Commands::SchDispatchAdd>::Make(v->index, index, 0, spacing, n - 1, 0, 0), (StringID)0, CommandCallback::None, 0, cid);
+		NetworkSendCommand<Commands::SchDispatchSetDelay>({}, CmdPayload<Commands::SchDispatchSetDelay>::Make(v->index, index, spacing), (StringID)0, CommandCallback::None, 0, cid);
+		NetworkSendCommand<Commands::ChangeTimetable>({}, CmdPayload<Commands::ChangeTimetable>::Make(v->index, static_cast<VehicleOrderID>(first_station), MTF_ASSIGN_SCHEDULE, index, ModifyTimetableCtrlFlags{}), (StringID)0, CommandCallback::None, 0, cid);
+		NetworkSendCommand<Commands::SchDispatchSetEnabled>({}, CmdPayload<Commands::SchDispatchSetEnabled>::Make(v->index, true), (StringID)0, CommandCallback::None, 0, cid);
+		count++;
+	}
+	return count;
+}

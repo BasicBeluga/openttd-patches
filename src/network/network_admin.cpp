@@ -23,12 +23,24 @@
 #include "../rev.h"
 #include "../game/game.hpp"
 #include "../script/api/script_event_types.hpp"
+#include "../3rdparty/nlohmann/json.hpp"
+#include "network_mqtt.h"
 
 #include "table/strings.h"
 
 #include <numeric>
 
 #include "../safeguards.h"
+
+/**
+ * Publish a JSON event to the MQTT bridge, if it is connected.
+ * @param subtopic Topic below <prefix>/out/.
+ * @param j The event.
+ */
+static void MqttPublishJson(std::string_view subtopic, const nlohmann::json &j)
+{
+	NetworkMqttPublish(subtopic, j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
 
 
 /* This file handles all the admin network commands. */
@@ -935,6 +947,15 @@ NetworkRecvStatus ServerNetworkAdminSocketHandler::ReceiveAdminAuthenticationRes
  */
 void NetworkAdminClientInfo(const NetworkClientSocket *cs, bool new_client)
 {
+	if (new_client && NetworkMqttIsActive()) {
+		const NetworkClientInfo *ci = cs->GetInfo();
+		MqttPublishJson("client/join", {
+			{"client_id", to_underlying(cs->client_id)},
+			{"name", ci != nullptr ? ci->client_name : std::string{}},
+			{"company", ci != nullptr ? ci->client_playas.base() : COMPANY_SPECTATOR.base()},
+		});
+	}
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::ClientInfo].Test(AdminUpdateFrequency::Automatic)) {
 			as->SendClientInfo(cs, cs->GetInfo());
@@ -964,6 +985,8 @@ void NetworkAdminClientUpdate(const NetworkClientInfo *ci)
  */
 void NetworkAdminClientQuit(ClientID client_id)
 {
+	if (NetworkMqttIsActive()) MqttPublishJson("client/quit", {{"client_id", to_underlying(client_id)}});
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::ClientInfo].Test(AdminUpdateFrequency::Automatic)) {
 			as->SendClientQuit(client_id);
@@ -996,6 +1019,13 @@ void NetworkAdminCompanyNew(const Company *company)
 		return;
 	}
 
+	if (NetworkMqttIsActive()) {
+		MqttPublishJson("company/new", {
+			{"company", company->index.base()},
+			{"is_ai", company->is_ai},
+		});
+	}
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::CompanyInfo] != AdminUpdateFrequency::Automatic) continue;
 
@@ -1026,6 +1056,13 @@ void NetworkAdminCompanyUpdate(const Company *company)
  */
 void NetworkAdminCompanyRemove(CompanyID company_id, AdminCompanyRemoveReason bcrr)
 {
+	if (NetworkMqttIsActive()) {
+		MqttPublishJson("company/remove", {
+			{"company", company_id.base()},
+			{"reason", to_underlying(bcrr)},
+		});
+	}
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		as->SendCompanyRemove(company_id, bcrr);
 	}
@@ -1044,6 +1081,15 @@ void NetworkAdminCompanyRemove(CompanyID company_id, AdminCompanyRemoveReason bc
 void NetworkAdminChat(NetworkAction action, NetworkChatDestinationType desttype, ClientID client_id, std::string_view msg, NetworkTextMessageData data, bool from_admin)
 {
 	if (from_admin) return;
+
+	if (NetworkMqttIsActive()) {
+		MqttPublishJson("chat", {
+			{"action", to_underlying(action)},
+			{"desttype", to_underlying(desttype)},
+			{"client_id", to_underlying(client_id)},
+			{"message", msg},
+		});
+	}
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::Chat].Test(AdminUpdateFrequency::Automatic)) {
@@ -1070,6 +1116,9 @@ void NetworkServerSendAdminRcon(AdminID admin_index, ExtendedTextColour colour_c
  */
 void NetworkAdminConsole(std::string_view origin, std::string_view string)
 {
+	/* Only actual console output; debug output would flood the broker. */
+	if (origin == "console" && NetworkMqttIsActive()) NetworkMqttPublish("console", string);
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::Console].Test(AdminUpdateFrequency::Automatic)) {
 			as->SendConsole(origin, string);
@@ -1083,6 +1132,8 @@ void NetworkAdminConsole(std::string_view origin, std::string_view string)
  */
 void NetworkAdminGameScript(std::string_view json)
 {
+	NetworkMqttPublish("gamescript", json);
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::Gamescript].Test(AdminUpdateFrequency::Automatic)) {
 			as->SendGameScript(json);
@@ -1098,6 +1149,19 @@ void NetworkAdminGameScript(std::string_view json)
 void NetworkAdminCmdLogging(const NetworkClientSocket *owner, const CommandPacket &cp)
 {
 	ClientID client_id = owner == nullptr ? _network_own_client_id : owner->client_id;
+
+	if (NetworkMqttIsActive()) {
+		TileIndex tile{cp.command_container.tile};
+		MqttPublishJson("cmd", {
+			{"client_id", to_underlying(client_id)},
+			{"company", cp.company.base()},
+			{"cmd", GetCommandName(cp.command_container.cmd)},
+			{"tile", tile.base()},
+			{"x", TileX(tile)},
+			{"y", TileY(tile)},
+			{"frame", cp.frame},
+		});
+	}
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		if (as->update_frequency[AdminUpdateType::CmdLogging].Test(AdminUpdateFrequency::Automatic)) {
@@ -1120,8 +1184,65 @@ void ServerNetworkAdminSocketHandler::WelcomeAll()
  * Send (push) updates to the admin network as they have registered for these updates.
  * @param freq the frequency to be processed.
  */
+/** Publish a snapshot of every company's economy to the MQTT bridge. */
+static void MqttPublishMonthlyEconomy()
+{
+	if (!NetworkMqttIsActive()) return;
+
+	NetworkCompanyStatsArray stats = NetworkGetCompanyStats();
+	nlohmann::json companies = nlohmann::json::array();
+	for (const Company *c : Company::Iterate()) {
+		const auto &s = stats[c->index];
+		Money profit_ytd = -std::reduce(std::begin(c->yearly_expenses[0]), std::end(c->yearly_expenses[0]));
+		companies.push_back({
+			{"company", c->index.base()},
+			{"name", GetString(STR_COMPANY_NAME, c->index)},
+			{"is_ai", c->is_ai},
+			{"money", static_cast<int64_t>(c->money)},
+			{"loan", static_cast<int64_t>(c->current_loan)},
+			{"profit_ytd", static_cast<int64_t>(profit_ytd)},
+			{"income_quarter", static_cast<int64_t>(c->cur_economy.income)},
+			{"expenses_quarter", static_cast<int64_t>(c->cur_economy.expenses)},
+			{"delivered_cargo_quarter", static_cast<int64_t>(c->cur_economy.delivered_cargo.GetSum<OverflowSafeInt64>())},
+			{"company_value", static_cast<int64_t>(c->old_economy[0].company_value)},
+			{"last_quarter", {
+				{"income", static_cast<int64_t>(c->old_economy[0].income)},
+				{"expenses", static_cast<int64_t>(c->old_economy[0].expenses)},
+				{"delivered_cargo", static_cast<int64_t>(c->old_economy[0].delivered_cargo.GetSum<OverflowSafeInt64>())},
+				{"performance", c->old_economy[0].performance_history},
+			}},
+			{"vehicles", {
+				{"train", s.num_vehicle[NetworkVehicleType::Train]},
+				{"truck", s.num_vehicle[NetworkVehicleType::Truck]},
+				{"bus", s.num_vehicle[NetworkVehicleType::Bus]},
+				{"aircraft", s.num_vehicle[NetworkVehicleType::Aircraft]},
+				{"ship", s.num_vehicle[NetworkVehicleType::Ship]},
+			}},
+			{"stations", {
+				{"train", s.num_station[NetworkVehicleType::Train]},
+				{"truck", s.num_station[NetworkVehicleType::Truck]},
+				{"bus", s.num_station[NetworkVehicleType::Bus]},
+				{"aircraft", s.num_station[NetworkVehicleType::Aircraft]},
+				{"ship", s.num_station[NetworkVehicleType::Ship]},
+			}},
+		});
+	}
+
+	MqttPublishJson("economy/monthly", {
+		{"year", CalTime::CurYear().base()},
+		{"month", CalTime::CurMonth() + 1},
+		{"companies", std::move(companies)},
+	});
+}
+
 void NetworkAdminUpdate(AdminUpdateFrequency freq)
 {
+	if (freq == AdminUpdateFrequency::Monthly) {
+		MqttPublishMonthlyEconomy();
+		NetworkMqttPublishFleet();
+		NetworkMqttPublishCargo();
+	}
+
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		for (AdminUpdateType i : EnumRange(AdminUpdateType::End)) {
 			if (as->update_frequency[i].Test(freq)) {

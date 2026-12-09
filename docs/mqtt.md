@@ -1,0 +1,247 @@
+# Experimental MQTT bridge
+
+Status: feasibility spike. Server-side only.
+
+The server can push events to an MQTT broker and accept inbound messages,
+instead of an external tool polling a GameScript. It uses
+[libmosquitto](https://mosquitto.org/), which is dual licensed EPL-2.0 / EDL-1.0.
+OpenTTD uses it under EDL-1.0 (BSD-3-Clause), which is GPLv2 compatible.
+The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmosquitto-dev`.
+
+## Usage (server console)
+
+    mqtt connect <host> [<port>] [<topic prefix>]   # default port 1883, prefix "openttd"
+    mqtt status
+    mqtt allow_console on|off                         # off by default
+    mqtt vehicle_events on|off                        # off by default; high volume
+    mqtt publish <subtopic> <payload>
+    mqtt disconnect
+
+## Topics
+
+| Topic | Direction | Content |
+|---|---|---|
+| `<prefix>/out/status` | out | `online` / `offline` (retained; `offline` is the last will) |
+| `<prefix>/out/gamescript` | out | JSON sent by the GameScript with `GSAdmin.Send()` |
+| `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
+| `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
+| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
+| `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
+| `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
+| `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
+| `<prefix>/out/chat` | out | chat messages |
+| `<prefix>/out/client/join`, `client/quit` | out | client connects and disconnects |
+| `<prefix>/out/company/new`, `company/remove` | out | company lifecycle |
+| `<prefix>/out/console` | out | server console output (dedicated servers) |
+| `<prefix>/out/error` | out | bridge errors |
+| `<prefix>/in/gamescript` | in | JSON delivered to the GameScript as `GSEventAdminPort` |
+| `<prefix>/in/console` | in | console command run on the server; only when `allow_console` is on |
+
+`in/console` gives anyone who can publish to the broker full control of the server.
+Only enable it with an authenticated, access-controlled broker.
+
+## Vehicle events and routes
+
+A route is a shared order list: vehicles sharing orders share a route id. Vehicle events let a
+client draw string diagrams (time against position along the route) and attribute revenue to
+stops. Revenue is settled while a vehicle unloads, before it departs, so the bridge adds up the
+settled amounts per vehicle and reports them with the departure; this bookkeeping lives in the
+bridge and never touches game state.
+
+Volume: the test AIs' town buses produce about 5,800 events per game year per 75 buses.
+At unlimited `game_speed` that is thousands of messages per second; leave vehicle events off
+unless something consumes them.
+
+JGRPP-specific data used: lifetime profit per vehicle, order occupancy per stop, the
+`StateTicks` clock (monotonic across the whole game) and the day length factor.
+
+## Cargodist: `cargo/monthly`
+
+For each cargo with a link graph: its `cargo` id, `label`, `name` and distribution type
+(`manual`, `asymmetric`, `symmetric`, or JGRPP's `asymmetric_equal` and `asymmetric_nearest`), then:
+
+- `stations`: per station in the link graph its name, owner, map position, `link_graph`
+  (the connected network it belongs to), `supply` per month and `acceptance` from the link
+  graph, cargo `waiting` and `reserved` (being loaded), `rating` in percent (`-1` before
+  any), `planned`: the monthly flow cargodist plans through the station, and `flows`:
+  per origin station, how the flow from that origin splits over next hops
+  (`{"origin": id, "via": [[next hop, flow], ...]}`; a next hop equal to the station itself
+  means the cargo is delivered there).
+- `links`: per link (one per direction) `from` and `to` station, monthly `capacity` and
+  `usage`, `planned` monthly flow over it, cargo `waiting` at the origin to travel over it,
+  and the average `travel_time` in ticks.
+
+Capacity, usage, supply and planned flows are scaled to a month exactly as in the game's
+link graph overlay. Cargo does not record its final destination, but following the per-origin
+splits from station to station until the next hop is the station itself gives the planned
+flow from each origin to each destination; the dashboard's flow matrix does this. With manual distribution there are no planned flows, and `waiting`
+per link is 0 because cargo is not assigned to a next hop.
+
+## Line-guide diagrams: `lines_export.py`
+
+`mqtt-test/lines_export.py <mqtt.log or data.json> --out <folder>` writes one cargodist network
+from a recording as line-guide documents: Markdown with YAML frontmatter, an area for the
+network and a line per route, with each stop's figures (waiting cargo, rating, supply, planned
+flow, the link to the next stop) as its section. It also writes a `track.json` describing the
+network as a level: a segment per link, as long as the straight distance between its stations
+(rail on ballast, road in the street), so strips get running distances and the site an "As built"
+view. The format is the one Lumenburg's line guide uses (`tools/lines/` in that repository),
+whose `build.py` draws them:
+
+```bash
+mqtt-test/lines_export.py mqtt-test/out/mqtt.log --out /tmp/lines
+python3 <lumenburg>/tools/lines/build.py --docs /tmp/lines             # diagrams/*.svg
+python3 <lumenburg>/tools/lines/build.py --docs /tmp/lines --out /tmp/site
+```
+
+That gives a route strip per line (stops, links labelled with monthly use and capacity, a
+buffer at a rail terminus, a turning loop for a bus route, street running for road) and the
+network's schematic overview. Options: `--network` (a link graph id or a station name in it;
+default the network with the most stations), `--cargo` (default `PASS`), `--size` (the
+overview's extent in grid units) and `--tile-metres` (OpenTTD has no real scale, so by
+default a network is scaled to about 280 m across, the size of a Lumenburg level, which keeps
+the site's to-scale view readable). The line guide puts every place at its own point, so a
+station several lines call at is drawn as a point per line, close together, each labelled.
+
+## Timetables and scheduled dispatch
+
+Arrival and departure events carry the vehicle's lateness against its timetable, so the time
+the timetable planned for each event is `tick - late`. For a vehicle on scheduled dispatch,
+JGRPP measures lateness from its dispatch slot. Lateness only means something once the
+timetable has started (`tt`).
+
+Two server console commands, for test servers, set timetables up for AI companies; each
+change is sent as a normal command on the company's behalf, so every client applies it:
+
+- `company_setting <company-id> <setting> [<value>]` reads or changes a company setting,
+  e.g. `company_setting 1 vehicle.auto_timetable_by_default 1`. Company ids are 1-based,
+  as in `start_ai` and the company list. The two settings used for testing,
+  `vehicle.auto_timetable_by_default` and `vehicle.auto_separation_by_default`, apply to
+  vehicles built afterwards.
+- `scheduled_dispatch <company-id> <period-days> [<departures>]` gives every route of the
+  company that has no dispatch schedule yet one schedule at its first station:
+  `<departures>` evenly spaced slots per period (default: one per vehicle on the route),
+  a maximum delay of one slot spacing, and scheduled dispatch turned on. It skips routes
+  that use auto-separation, because JGRPP does not allow both on one route.
+
+## Threading
+
+libmosquitto runs its own network thread (`mosquitto_loop_start`). Publishing from the
+game thread is thread safe. Inbound messages are queued (capped at 1024) and handled on the
+game thread from `NetworkBackgroundLoop()`, so they never touch game state concurrently.
+
+## Measured
+
+On a local broker, an MQTT → GameScript → MQTT round trip had a median of about 11 ms
+(20 runs, max 20 ms). That is under one game tick.
+
+## Echo GameScript used for testing
+
+```squirrel
+class MqttEcho extends GSController {
+	function Start() {
+		while (true) {
+			while (GSEventController.IsEventWaiting()) {
+				local e = GSEventController.GetNextEvent();
+				if (e.GetEventType() == GSEvent.ET_ADMIN_PORT) {
+					local data = GSEventAdminPort.Convert(e).GetObject();
+					GSAdmin.Send({echo = data, tick = GSController.GetTick()});
+				}
+			}
+			this.Sleep(1);
+		}
+	}
+}
+```
+
+    mosquitto_sub -v -t 'openttd/#' &
+    mosquitto_pub -t openttd/in/gamescript -m '{"ping":1}'
+
+## Test harness: AI players on a sample map
+
+`mqtt-test/` contains everything to repeat the test:
+
+- `ai/BusTestAI`: a minimal original test AI that runs bus services inside towns
+  (stops, depot, buses, adding buses to busy lines).
+- `ai/RailTestAI`: an original test AI for passenger rail with transfers. The largest town
+  becomes a hub; up to three towns 30 to 90 tiles away get a single-track line to it with
+  one train each. All hub platforms are joined into one station, so passengers change
+  trains there, and every rail station gets a feeder bus line to its town centre with the
+  stop joined to the station. Track follows its own A* path search (orthogonal steps, no
+  bridges or tunnels, level crossings over straight roads; a tile that fails to build is
+  avoided and the path searched again). It replaces feeder buses lost at level crossings.
+- `game/MqttEcho`: the echo GameScript above.
+- `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
+- `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
+  the bridge, starts the AIs, records all MQTT traffic to `mqtt-test/out/mqtt.log`,
+  saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`).
+- `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
+  Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
+
+Options for `run.sh`, as environment variables:
+
+- `VEHICLE_EVENTS=1`: turn on vehicle arrive/depart events.
+- `SPEED=<percent>`: game speed, sent to the server's `game_speed` console command.
+  `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
+  so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
+  month is about one real minute.
+- `LOAD=<savegame>`: resume a saved map instead of generating one.
+- `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
+- `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
+  (default `symmetric`), set before the AIs start.
+- `RAIL_AI=1`: add a RailTestAI company after the bus AIs. On the sample map (seed 12345)
+  it builds a hub at Brenfingley with lines to Senley, Brenningpool Falls and Mardhattan,
+  giving one 7-station network with transfers.
+- `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
+  auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
+  sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
+  The AIs are started while the game is paused so these settings are in place before they
+  build anything.
+- `OTTD_ARGS`: extra arguments for openttd, e.g. `OTTD_ARGS="-d script=4"` to see AI logs.
+
+## Fast-forward: `game_speed`
+
+`game_speed [<percent>]` (server console, server only) sets the game speed: `100` is
+normal, `0` is as fast as possible, other values are percentages (at least 10). It is
+meant for test servers: connected clients may not keep up and can be dropped, and the
+command warns when clients are connected. The setting is not saved, and starting or
+loading a game resets it to 100.
+
+## Dashboard
+
+`mqtt-test/dashboard.html` is a single-file dashboard, opened directly in a browser:
+
+- **Live**: connects to the broker over MQTT-over-WebSockets (`mqtt-test/mosquitto.conf`
+  listens on port 9001, which `run.sh` uses when it starts the broker). Enter the URL and
+  topic prefix and press Connect, or open `dashboard.html?url=ws://host:9001&prefix=openttd&connect=1`.
+  The MQTT client library (mqtt.js, MIT) is loaded from unpkg.com when connecting.
+- **Replay**: "Load mqtt.log" reads a log written by `run.sh`.
+
+It shows the game date, company and vehicle counts, total money and command count;
+a sortable routes table (vehicles, profit this year, last year and lifetime, profit per vehicle,
+average load, timetable mode, share of timetabled departures on time); for the selected route a string diagram over the last 30, 90 or 180 days with
+hover details per stop, load and revenue per stop, and a profitability table per vehicle.
+For timetabled routes the string diagram adds a dashed line per vehicle where the timetable
+had it, and markers for scheduled dispatch slots; the stops table adds the timetabled travel
+and wait times and, per stop, the share of departures within a day of the timetable and
+the mean lateness. With cargodist data, the route detail adds a load profile: the route's stops in order, a bar per
+link to the next stop (capacity, use coloured as in the game's link graph overlay, and planned
+flow), and the cargo waiting under each stop; the stops table shows the same per link. A cargo
+networks card lists the connected networks of each cargo, most stuck first (a link over 80%
+used, then by cargo waiting). For the selected one (by default the selected route's) it shows
+a subway map: the network's routes drawn schematically, with no scale, each station once (an
+interchange as one ringed symbol), links at 45° steps in roughly their real direction, stops
+evenly spaced (rail two steps, bus one), lines sharing a link side by side, and rail drawn
+thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
+goes, as a matrix of planned monthly flow from each origin to each destination, or a
+geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
+charts of money, vehicles and last-quarter income per company over time; command counts
+by type; a table of the latest monthly snapshot; and an event feed with filters.
+Charts are plain SVG, follow light and dark mode, and have hover tooltips.
+The broker config allows anonymous access and is for local testing only.
+AIs from BaNaNaS can be used too (`start_ai <name>`), but downloading them needs the content
+service on TCP port 3978, which the cloud environment's HTTPS-only proxy cannot carry. The
+BaNaNaS API (`bananas-api.openttd.org`) is reachable for package details, but the download
+mirror only accepts the content ids that the TCP service hands out. On a machine with normal
+internet access, download an AI in the game's online content window, or copy it into
+`mqtt-test/ai/`, where `run.sh` finds it.
