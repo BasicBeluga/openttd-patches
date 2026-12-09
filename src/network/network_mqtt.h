@@ -20,6 +20,7 @@
  *   <prefix>/out/<event>     JSON event published by the server (gamescript, cmd, chat, company/new, client/join, ...)
  *   <prefix>/in/gamescript   JSON delivered to the GameScript as an admin port event (GSEventAdminPort)
  *   <prefix>/in/console      console command executed on the server (only when explicitly allowed)
+ *   <prefix>/out/vehicle/... arrive/depart events (only when enabled: high volume)
  */
 
 bool NetworkMqttIsAvailable();
@@ -30,5 +31,14 @@ void NetworkMqttSetAllowConsole(bool allow);
 void NetworkMqttPrintStatus();
 void NetworkMqttPublish(std::string_view subtopic, std::string_view payload, bool retain = false);
 void NetworkMqttLoop();
+void NetworkMqttSetVehicleEvents(bool enabled);
+bool NetworkMqttVehicleEventsEnabled();
+
+/* network_mqtt_game.cpp: read-only publishers built from game state. */
+struct Vehicle;
+void NetworkMqttVehicleArrived(const Vehicle *v);
+void NetworkMqttVehicleIncome(const Vehicle *v, int64_t income);
+void NetworkMqttVehicleDeparting(const Vehicle *v);
+void NetworkMqttPublishFleet();
 
 #endif /* NETWORK_MQTT_H */

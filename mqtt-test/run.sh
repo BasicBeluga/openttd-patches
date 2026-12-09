@@ -2,6 +2,7 @@
 # Run a headless server on a sample map with test AIs, recording all MQTT traffic.
 # Usage: mqtt-test/run.sh [duration seconds, default 360] [number of AIs, default 3] [seed, default 12345]
 # Set SPEED=<percent> to fast-forward (0 = as fast as possible, default 100).
+# Set VEHICLE_EVENTS=1 to publish vehicle arrive/depart events (high volume).
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -26,6 +27,7 @@ sleep 8
 echo "mqtt connect 127.0.0.1 1883 openttd" >&3
 sleep 2
 echo "game_speed ${SPEED:-100}" >&3
+[ "${VEHICLE_EVENTS:-0}" = "1" ] && echo "mqtt vehicle_events on" >&3
 for ((i = 0; i < NUM_AI; i++)); do echo "start_ai BusTestAI" >&3; sleep 1; done
 echo "Running for ${DURATION}s..."
 sleep "$DURATION"

@@ -1050,6 +1050,7 @@ static bool ConMqtt(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  'mqtt connect <host> [<port>] [<topic prefix>]': connect to a broker (default port 1883, prefix 'openttd').");
 		IConsolePrint(CC_HELP, "  'mqtt disconnect', 'mqtt status'.");
 		IConsolePrint(CC_HELP, "  'mqtt allow_console on|off': allow <prefix>/in/console to run console commands (off by default; anyone who can publish to the broker gets full server control).");
+		IConsolePrint(CC_HELP, "  'mqtt vehicle_events on|off': publish vehicle/arrive and vehicle/depart for every station stop (off by default; high volume).");
 		IConsolePrint(CC_HELP, "  'mqtt publish <subtopic> <payload>': publish to <prefix>/out/<subtopic>.");
 		return true;
 	}
@@ -1083,6 +1084,13 @@ static bool ConMqtt(std::span<std::string_view> argv)
 		bool allow = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
 		NetworkMqttSetAllowConsole(allow);
 		IConsolePrint(CC_INFO, "MQTT: inbound console commands {}.", allow ? "allowed" : "disabled");
+		return true;
+	}
+	if (sub == "vehicle_events") {
+		if (argv.size() < 3) return false;
+		bool on = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
+		NetworkMqttSetVehicleEvents(on);
+		IConsolePrint(CC_INFO, "MQTT: vehicle arrive/depart events {}.", on ? "on" : "off");
 		return true;
 	}
 	if (sub == "publish") {

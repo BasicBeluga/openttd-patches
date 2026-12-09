@@ -74,6 +74,7 @@
 #include "3rdparty/cpp-btree/btree_map.h"
 #include "3rdparty/robin_hood/robin_hood.h"
 
+#include "network/network_mqtt.h"
 #include "table/strings.h"
 
 #include <algorithm>
@@ -3430,6 +3431,8 @@ void Vehicle::BeginLoading()
 		assert_tile(IsTileType(this->tile, TileType::Station) || this->type == VehicleType::Ship, this->tile);
 	}
 
+	NetworkMqttVehicleArrived(this);
+
 	bool no_load_prepare = false;
 	if (this->current_order.IsType(OT_GOTO_STATION) &&
 			this->current_order.GetDestination() == this->last_station_visited) {
@@ -3591,6 +3594,8 @@ void Vehicle::LeaveStation()
 
 	delete this->cargo_payment;
 	dbg_assert(this->cargo_payment == nullptr); // cleared by ~CargoPayment
+
+	NetworkMqttVehicleDeparting(this);
 
 	this->vehicle_flags.Reset(VehicleFlag::ConditionalOrderWait);
 	this->vehicle_flags.Reset(VehicleFlag::StopLoading);

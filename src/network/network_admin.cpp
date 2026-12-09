@@ -1237,7 +1237,10 @@ static void MqttPublishMonthlyEconomy()
 
 void NetworkAdminUpdate(AdminUpdateFrequency freq)
 {
-	if (freq == AdminUpdateFrequency::Monthly) MqttPublishMonthlyEconomy();
+	if (freq == AdminUpdateFrequency::Monthly) {
+		MqttPublishMonthlyEconomy();
+		NetworkMqttPublishFleet();
+	}
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		for (AdminUpdateType i : EnumRange(AdminUpdateType::End)) {

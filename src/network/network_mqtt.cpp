@@ -41,6 +41,7 @@ static uint16_t _mqtt_port = 0;             ///< Broker port, for status output.
 static std::atomic<bool> _mqtt_connected{false};
 static bool _mqtt_allow_console = false;    ///< Whether <prefix>/in/console may execute console commands.
 static bool _mqtt_lib_initialised = false;
+static bool _mqtt_vehicle_events = false; ///< Whether to publish per-vehicle arrive/depart events.
 
 static std::mutex _mqtt_inbound_mutex;
 static std::deque<MqttInbound> _mqtt_inbound; ///< Filled by the libmosquitto thread, drained by NetworkMqttLoop.
@@ -150,15 +151,25 @@ void NetworkMqttSetAllowConsole(bool allow)
 	_mqtt_allow_console = allow;
 }
 
+void NetworkMqttSetVehicleEvents(bool enabled)
+{
+	_mqtt_vehicle_events = enabled;
+}
+
+bool NetworkMqttVehicleEventsEnabled()
+{
+	return _mqtt_vehicle_events;
+}
+
 void NetworkMqttPrintStatus()
 {
 	if (_mqtt == nullptr) {
 		IConsolePrint(CC_INFO, "MQTT: not configured.");
 		return;
 	}
-	IConsolePrint(CC_INFO, "MQTT: broker {}:{}, prefix '{}', {}, inbound console commands {}, {} inbound messages dropped.",
+	IConsolePrint(CC_INFO, "MQTT: broker {}:{}, prefix '{}', {}, inbound console commands {}, vehicle events {}, {} inbound messages dropped.",
 			_mqtt_host, _mqtt_port, _mqtt_prefix, _mqtt_connected ? "connected" : "not connected",
-			_mqtt_allow_console ? "ALLOWED" : "disabled", _mqtt_dropped.load());
+			_mqtt_allow_console ? "ALLOWED" : "disabled", _mqtt_vehicle_events ? "on" : "off", _mqtt_dropped.load());
 }
 
 void NetworkMqttPublish(std::string_view subtopic, std::string_view payload, bool retain)
@@ -213,6 +224,8 @@ bool NetworkMqttConnect(std::string_view, uint16_t, std::string_view)
 }
 void NetworkMqttDisconnect() {}
 void NetworkMqttSetAllowConsole(bool) {}
+void NetworkMqttSetVehicleEvents(bool) {}
+bool NetworkMqttVehicleEventsEnabled() { return false; }
 void NetworkMqttPrintStatus() { IConsolePrint(CC_INFO, "MQTT: this build was compiled without libmosquitto."); }
 void NetworkMqttPublish(std::string_view, std::string_view, bool) {}
 void NetworkMqttLoop() {}

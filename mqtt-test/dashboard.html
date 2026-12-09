@@ -96,6 +96,28 @@ th, td { text-align: right; padding: 5px 8px; border-top: 1px solid var(--grid);
 th { color: var(--text-secondary); font-weight: 500; }
 th:first-child, td:first-child { text-align: left; }
 .muted { color: var(--text-secondary); }
+h3 { font-size: 12px; font-weight: 600; margin: 14px 0 2px; }
+.neg { color: var(--critical); }
+table.routes { cursor: default; }
+table.routes tbody tr { cursor: pointer; }
+table.routes tbody tr:hover td { background: color-mix(in srgb, var(--series-1) 6%, transparent); }
+table.routes tbody tr.sel td { background: color-mix(in srgb, var(--series-1) 12%, transparent); }
+table.routes tbody tr:focus-visible { outline: 2px solid var(--series-1); outline-offset: -2px; }
+td.rname { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.sortbtn { all: unset; cursor: pointer; color: var(--text-secondary); font-weight: 500; }
+.sortbtn:focus-visible { outline: 2px solid var(--series-1); border-radius: 3px; }
+.rdhead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: flex-start; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 5px 12px; background: var(--surface-1); }
+.seg button[aria-pressed="true"] { background: var(--series-1); color: #fff; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 8px 24px; }
+td.barcol, th.barcol { text-align: left; min-width: 150px; }
+.hbar, .dbar { display: inline-block; position: relative; width: 90px; height: 10px; vertical-align: middle; margin-right: 8px; background: var(--grid); border-radius: 4px; overflow: hidden; }
+.hbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--series-1); border-radius: 4px; }
+.dbar i { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+.dbar i.pos { background: var(--series-1); } .dbar i.neg { background: var(--series-8); }
+.dbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
+.bv { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -125,6 +147,16 @@ th:first-child, td:first-child { text-align: left; }
     <div class="card"><h2>Vehicles</h2><p class="sub">All vehicle types per company</p><div class="legend" id="lg-vehicles"></div><div id="ch-vehicles"></div></div>
     <div class="card"><h2>Income, last quarter</h2><p class="sub">Income of the most recently completed quarter</p><div class="legend" id="lg-income"></div><div id="ch-income"></div></div>
     <div class="card"><h2>Commands by type</h2><p class="sub">Top 10 of every command sent for execution (<code>out/cmd</code>)</p><div id="ch-cmds"></div></div>
+    <div class="card wide"><h2>Routes</h2><p class="sub">Each shared order list is a route. Profit is the sum over its vehicles; lifetime profit and load are JGRPP figures (load: average occupancy on departure, from order occupancy). Select a route to inspect it.</p><div id="routes" class="tablewrap"></div></div>
+    <div class="card wide" id="route-detail" hidden>
+      <div class="rdhead"><div><h2 id="rd-title"></h2><p class="sub" id="rd-sub"></p></div><div class="seg" id="rd-window" role="group" aria-label="Time window"></div></div>
+      <h3>String diagram</h3><p class="sub">Time runs left to right; each line is one vehicle moving between stops (flat = dwelling at a stop). Hover a line for details.</p>
+      <div id="rd-string"></div>
+      <div class="split">
+        <div><h3>Stops</h3><div id="rd-stops" class="tablewrap"></div></div>
+        <div><h3>Vehicle profitability</h3><div id="rd-vehicles" class="tablewrap"></div></div>
+      </div>
+    </div>
     <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table" class="tablewrap"></div></div>
     <div class="card wide">
       <h2>Event feed</h2><p class="sub">Newest first, last 200 events</p>
@@ -145,7 +177,8 @@ const REMOVE_REASON = ['manual removal', 'auto-cleaned', 'bankrupt', 'merged'];
 
 let state;
 function resetState() {
-  state = { status: null, snapshots: [], companies: new Map(), cmdCounts: new Map(), cmdTotal: 0, feed: [], date: null };
+  state = { status: null, snapshots: [], companies: new Map(), cmdCounts: new Map(), cmdTotal: 0, feed: [], date: null,
+    fleet: null, vev: new Map(), vevCount: 0, lastTick: 0, anchor: null };
 }
 resetState();
 
@@ -160,7 +193,7 @@ function compact(v) {
   if (a >= 1e3) return (v / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'k';
   return String(Math.round(v));
 }
-const full = v => Math.round(v).toLocaleString();
+const full = v => (Math.round(v) || 0).toLocaleString(); /* || 0 turns -0 into 0 */
 const companyName = id => (state.companies.get(id) || {}).name || `Company #${id}`;
 
 /* ---------- message handling ---------- */
@@ -212,6 +245,14 @@ function handle(topic, payload) {
     case 'client/join': if (j) addFeed('client', `Client ${j.client_id} joined: ${j.name}`); break;
     case 'client/quit': if (j) addFeed('client', `Client ${j.client_id} left`); break;
     case 'chat': if (j) addFeed('chat', `Client ${j.client_id}: ${j.message}`); break;
+    case 'fleet/monthly':
+      if (!j) break;
+      state.fleet = j;
+      if (j.tick > state.lastTick) state.lastTick = j.tick;
+      state.anchor = { tick: j.tick, date: j.date };
+      break;
+    case 'vehicle/arrive': if (j) addVehicleEvent('a', j); break;
+    case 'vehicle/depart': if (j) addVehicleEvent('d', j); break;
     case 'gamescript': addFeed('gamescript', payload); break;
     case 'console': addFeed('console', payload); break;
     default: addFeed('other', `${sub}: ${payload}`);
@@ -410,8 +451,241 @@ function kpis() {
   $('k-cmds').textContent = state.cmdTotal ? full(state.cmdTotal) : '–';
 }
 
+/* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
+const DAY_WINDOWS = [30, 90, 180];
+const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null };
+
+function addVehicleEvent(kind, j) {
+  if (j.route < 0) return;
+  let list = state.vev.get(j.route);
+  if (!list) { list = []; state.vev.set(j.route, list); }
+  list.push({ kind, v: j.v, unit: j.unit, tick: j.tick, station: j.station, order: j.order, income: j.income || 0, load: j.load, late: j.late });
+  if (j.tick > state.lastTick) state.lastTick = j.tick;
+  state.anchor = { tick: j.tick, date: j.date };
+  state.vevCount++;
+  /* Keep the longest window plus a margin per route. */
+  const keepFrom = state.lastTick - (DAY_WINDOWS[DAY_WINDOWS.length - 1] + 10) * tpd();
+  if (list.length > 64 && list[0].tick < keepFrom) {
+    const i = list.findIndex(e => e.tick >= keepFrom);
+    list.splice(0, i < 0 ? list.length : i);
+  }
+}
+const tpd = () => (state.fleet && state.fleet.ticks_per_day) || 74;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function tickDate(t) {
+  if (!state.anchor) return null;
+  const d = new Date(state.anchor.date + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + Math.floor((t - state.anchor.tick) / tpd()));
+  return d;
+}
+const fmtDay = d => d ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : '';
+const fmtDate = d => d ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` : '';
+const stationName = id => { for (const r of (state.fleet ? state.fleet.routes : [])) for (const s of r.stops) if (s.station === id) return s.name; return `Station ${id}`; };
+
+function routeRows() {
+  if (!state.fleet) return [];
+  const byRoute = new Map();
+  for (const v of state.fleet.vehicles) {
+    if (v.route < 0) continue;
+    if (!byRoute.has(v.route)) byRoute.set(v.route, []);
+    byRoute.get(v.route).push(v);
+  }
+  return state.fleet.routes.map(r => {
+    const vs = byRoute.get(r.route) || [];
+    const sum = k => vs.reduce((a, v) => a + v[k], 0);
+    const occ = r.stops.filter(s => s.occupancy >= 0);
+    return {
+      r, vs, name: r.stops.map(s => s.name).join(' → ') || `Route ${r.route}`,
+      vehicles: vs.length,
+      profit_this_year: sum('profit_this_year'), profit_last_year: sum('profit_last_year'), profit_lifetime: sum('profit_lifetime'),
+      per_vehicle: vs.length ? sum('profit_last_year') / vs.length : 0,
+      load: occ.length ? occ.reduce((a, s) => a + s.occupancy, 0) / occ.length : -1,
+    };
+  });
+}
+
+function routesTable() {
+  const host = $('routes');
+  const rows = routeRows();
+  if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>, at each month start)…</div>'; return rows; }
+  rows.sort((a, b) => ui.sortDir * ((typeof a[ui.sort] === 'string') ? a[ui.sort].localeCompare(b[ui.sort]) : a[ui.sort] - b[ui.sort]));
+  if (ui.route === null || !rows.some(x => x.r.route === ui.route)) {
+    const withEvents = rows.find(x => state.vev.has(x.r.route));
+    ui.route = (withEvents || rows[0]).r.route;
+  }
+  const cols = [['name', 'Route'], ['vehicles', 'Vehicles'], ['profit_this_year', 'Profit this year'], ['profit_last_year', 'Profit last year'],
+    ['profit_lifetime', 'Lifetime profit'], ['per_vehicle', 'Per vehicle, last year'], ['load', 'Avg load']];
+  const th = cols.map(([k, label]) => `<th><button class="sortbtn" data-k="${k}" aria-sort="${ui.sort === k ? (ui.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${label}${ui.sort === k ? (ui.sortDir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('');
+  host.innerHTML = `<table class="routes"><thead><tr>${th}</tr></thead><tbody>` + rows.map(x =>
+    `<tr data-r="${x.r.route}" class="${x.r.route === ui.route ? 'sel' : ''}" tabindex="0"><td class="rname"><i class="swatch" style="background:${colorVar(x.r.company)}"></i> ${esc(x.name)}</td>` +
+    `<td>${x.vehicles}</td><td class="${x.profit_this_year < 0 ? 'neg' : ''}">${full(x.profit_this_year)}</td><td class="${x.profit_last_year < 0 ? 'neg' : ''}">${full(x.profit_last_year)}</td>` +
+    `<td class="${x.profit_lifetime < 0 ? 'neg' : ''}">${full(x.profit_lifetime)}</td><td class="${x.per_vehicle < 0 ? 'neg' : ''}">${full(x.per_vehicle)}</td><td>${x.load < 0 ? '–' : Math.round(x.load) + '%'}</td></tr>`).join('') +
+    '</tbody></table>';
+  host.querySelectorAll('.sortbtn').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.k;
+    if (ui.sort === k) ui.sortDir = -ui.sortDir; else { ui.sort = k; ui.sortDir = k === 'name' ? 1 : -1; }
+    renderRoutes();
+  }));
+  host.querySelectorAll('tbody tr').forEach(tr => {
+    const pick = () => { ui.route = +tr.dataset.r; renderRoutes(); };
+    tr.addEventListener('click', pick);
+    tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
+  });
+  return rows;
+}
+
+/* Stop positions along the route by cumulative distance; loops (3+ stops) repeat the first stop at the end. */
+function routeAxis(r) {
+  const stops = r.stops.map(s => ({ ...s }));
+  let d = 0;
+  stops.forEach((s, i) => { if (i) d += Math.abs(s.x - stops[i - 1].x) + Math.abs(s.y - stops[i - 1].y); s.pos = d; });
+  const loop = stops.length >= 3;
+  const end = loop ? d + Math.abs(stops[0].x - stops[stops.length - 1].x) + Math.abs(stops[0].y - stops[stops.length - 1].y) : d;
+  return { stops, loop, end: end || 1 };
+}
+function stopIndex(axis, e) {
+  let i = axis.stops.findIndex(s => s.order === e.order && s.station === e.station);
+  if (i < 0) i = axis.stops.findIndex(s => s.station === e.station);
+  return i;
+}
+
+function stringDiagram(host, row) {
+  const events = state.vev.get(row.r.route) || [];
+  if (!events.length) {
+    host.innerHTML = `<div class="empty">No vehicle events for this route yet. Turn them on with <code>mqtt vehicle_events on</code> (or <code>VEHICLE_EVENTS=1</code> in run.sh).</div>`;
+    return;
+  }
+  const axis = routeAxis(row.r);
+  const W = Math.max(260, host.clientWidth), H = Math.max(220, 60 + axis.stops.length * 46);
+  const nameW = W < 520 ? 84 : 150;
+  const m = { l: nameW, r: 12, t: 10, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const t1 = state.lastTick, t0 = t1 - ui.windowDays * tpd();
+  const x = t => m.l + ((t - t0) / (t1 - t0)) * iw;
+  const y = p => m.t + (p / axis.end) * ih;
+
+  let g = `<defs><clipPath id="sdclip"><rect x="${m.l}" y="${m.t - 4}" width="${iw}" height="${ih + 8}"/></clipPath></defs>`;
+  const ylines = axis.stops.map(s => ({ name: s.name, p: s.pos }));
+  if (axis.loop) ylines.push({ name: axis.stops[0].name, p: axis.end });
+  for (const s of ylines) {
+    g += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y(s.p)}" y2="${y(s.p)}" stroke="var(--grid)"/>`;
+    const label = s.name.length > (W < 520 ? 12 : 22) ? s.name.slice(0, W < 520 ? 11 : 21) + '…' : s.name;
+    g += `<text x="${m.l - 8}" y="${y(s.p) + 4}" text-anchor="end" style="fill:var(--text-primary)"><title>${esc(s.name)}</title>${esc(label)}</text>`;
+  }
+  const stepDays = ui.windowDays <= 30 ? (W < 520 ? 10 : 5) : ui.windowDays <= 90 ? (W < 520 ? 30 : 15) : (W < 520 ? 60 : 30);
+  const firstDay = Math.ceil(t0 / tpd() / stepDays) * stepDays;
+  for (let dd = firstDay; dd * tpd() <= t1; dd += stepDays) {
+    const t = dd * tpd();
+    g += `<line x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${m.t + ih}" stroke="var(--grid)"/><text x="${x(t)}" y="${H - 6}" text-anchor="middle">${fmtDay(tickDate(t))}</text>`;
+  }
+
+  /* One path per vehicle: dwell = flat segment at the stop, travel = diagonal to the next stop. */
+  const byV = new Map();
+  for (const e of events) { if (!byV.has(e.v)) byV.set(e.v, []); byV.get(e.v).push(e); }
+  const hits = [];
+  let paths = '';
+  for (const [vid, evs] of byV) {
+    let d = '', prev = null, pts = [];
+    for (const e of evs) {
+      if (e.tick < t0 - 30 * tpd()) { prev = null; continue; }
+      const i = stopIndex(axis, e);
+      if (i < 0) { prev = null; continue; }
+      let p = axis.stops[i].pos;
+      if (e.kind === 'a' && prev && prev.kind === 'd' && axis.loop && i === 0 && prev.i === axis.stops.length - 1) {
+        d += `L${x(e.tick).toFixed(1)},${y(axis.end).toFixed(1)}`;
+        pts.push([x(e.tick), y(axis.end), e]);
+        prev = null; /* wrap: continue from the top */
+      }
+      const px = x(e.tick).toFixed(1), py = y(p).toFixed(1);
+      d += prev ? `L${px},${py}` : `M${px},${py}`;
+      pts.push([+px, +py, e]);
+      prev = { kind: e.kind, i };
+    }
+    if (!d) continue;
+    const sel = ui.hoverV === vid;
+    paths += `<path d="${d}" fill="none" stroke="${colorVar(row.r.company)}" stroke-width="${sel ? 3 : 1.5}" stroke-linejoin="round" opacity="${ui.hoverV === null || sel ? 1 : 0.3}"/>`;
+    hits.push({ vid, unit: evs[evs.length - 1].unit, pts });
+  }
+  g += `<g clip-path="url(#sdclip)">${paths}</g>`;
+  g += `<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="String diagram of vehicles on the route over the last ${ui.windowDays} days">${g}</svg>`;
+
+  const svg = host.querySelector('svg');
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * (W / r.width), py = (ev.clientY - r.top) * (H / r.height);
+    let best = null;
+    for (const h of hits) for (let k = 1; k < h.pts.length; k++) {
+      const [ax, ay] = h.pts[k - 1], [bx, by, e] = h.pts[k];
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+      const u = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0;
+      const dist = Math.hypot(ax + u * dx - px, ay + u * dy - py);
+      if (!best || dist < best.dist) best = { dist, h, e: u < 0.5 ? h.pts[k - 1][2] : e };
+    }
+    if (!best || best.dist > 14) { if (ui.hoverV !== null) { ui.hoverV = null; stringDiagram(host, row); } $('tip').style.display = 'none'; return; }
+    if (ui.hoverV !== best.h.vid) { ui.hoverV = best.h.vid; stringDiagram(host, row); }
+    const e = best.e, veh = row.vs.find(v => v.v === best.h.vid);
+    $('tip').innerHTML = `<div class="t">${esc(veh ? veh.name : 'Vehicle ' + best.h.unit)}</div>` +
+      `<div class="r"><span class="n">${e.kind === 'a' ? 'Arrived' : 'Departed'}</span><span class="v">${esc(stationName(e.station))}</span></div>` +
+      `<div class="r"><span class="n">When</span><span class="v">${fmtDate(tickDate(e.tick))}</span></div>` +
+      (e.kind === 'd' ? `<div class="r"><span class="n">Load on departure</span><span class="v">${e.load < 0 ? '–' : e.load + '%'}</span></div><div class="r"><span class="n">Revenue at stop</span><span class="v">${full(e.income)}</span></div>` : '') +
+      (e.late ? `<div class="r"><span class="n">Timetable</span><span class="v">${Math.round(e.late / tpd())} days ${e.late > 0 ? 'late' : 'early'}</span></div>` : '');
+    showTip(ev);
+  });
+  svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverV !== null) { ui.hoverV = null; stringDiagram(host, row); } });
+}
+
+function stopTable(row) {
+  const events = state.vev.get(row.r.route) || [];
+  const t0 = state.lastTick - ui.windowDays * tpd();
+  const revenue = new Map(), departs = new Map();
+  for (const e of events) if (e.kind === 'd' && e.tick >= t0) {
+    revenue.set(e.station, (revenue.get(e.station) || 0) + e.income);
+    departs.set(e.station, (departs.get(e.station) || 0) + 1);
+  }
+  const maxRev = Math.max(1, ...revenue.values());
+  return `<table><thead><tr><th>Stop</th><th class="barcol">Avg load on departure</th><th>Departures</th><th class="barcol">Revenue, last ${ui.windowDays} days</th></tr></thead><tbody>` +
+    row.r.stops.map(s => {
+      const rev = revenue.get(s.station) || 0;
+      return `<tr><td>${esc(s.name)}</td>` +
+        `<td class="barcol"><span class="hbar"><i style="width:${Math.max(0, s.occupancy)}%"></i></span><span class="bv">${s.occupancy < 0 ? '–' : s.occupancy + '%'}</span></td>` +
+        `<td>${departs.get(s.station) || 0}</td>` +
+        `<td class="barcol"><span class="hbar"><i style="width:${(100 * Math.max(0, rev) / maxRev).toFixed(1)}%"></i></span><span class="bv">${full(rev)}</span></td></tr>`;
+    }).join('') + '</tbody></table>';
+}
+
+function vehicleTable(row) {
+  const vs = [...row.vs].sort((a, b) => b.profit_last_year - a.profit_last_year);
+  const maxAbs = Math.max(1, ...vs.map(v => Math.abs(v.profit_last_year)));
+  return `<table><thead><tr><th>Vehicle</th><th class="barcol">Profit last year</th><th>This year</th><th>Lifetime</th><th>Age</th><th>Reliability</th></tr></thead><tbody>` +
+    vs.map(v => {
+      const w = (50 * Math.abs(v.profit_last_year) / maxAbs).toFixed(1);
+      const bar = v.profit_last_year >= 0 ? `<i class="pos" style="left:50%;width:${w}%"></i>` : `<i class="neg" style="left:${(50 - w).toFixed(1)}%;width:${w}%"></i>`;
+      return `<tr><td>${esc(v.name)}</td><td class="barcol"><span class="dbar">${bar}</span><span class="bv ${v.profit_last_year < 0 ? 'neg' : ''}">${full(v.profit_last_year)}</span></td>` +
+        `<td class="${v.profit_this_year < 0 ? 'neg' : ''}">${full(v.profit_this_year)}</td><td class="${v.profit_lifetime < 0 ? 'neg' : ''}">${full(v.profit_lifetime)}</td>` +
+        `<td>${(v.age_days / 365).toFixed(1)} y</td><td>${v.reliability}%</td></tr>`;
+    }).join('') + '</tbody></table>';
+}
+
+function renderRoutes() {
+  const rows = routesTable();
+  const row = rows.find(x => x.r.route === ui.route);
+  if (!row) { $('route-detail').hidden = true; return; }
+  $('route-detail').hidden = false;
+  $('rd-title').textContent = row.name;
+  const f = state.fleet;
+  $('rd-sub').textContent = `${companyName(row.r.company)} · ${row.vehicles} vehicles · ${row.r.stops.length} stops` +
+    (f && f.day_length_factor > 1 ? ` · day length ×${f.day_length_factor}` : '');
+  $('rd-window').innerHTML = DAY_WINDOWS.map(d => `<button data-d="${d}" aria-pressed="${ui.windowDays === d}">${d} days</button>`).join('');
+  $('rd-window').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.windowDays = +b.dataset.d; renderRoutes(); }));
+  stringDiagram($('rd-string'), row);
+  $('rd-stops').innerHTML = stopTable(row);
+  $('rd-vehicles').innerHTML = vehicleTable(row);
+}
+
+/* Render at most four times a second: a fast-forwarded server can send thousands of events per second. */
 let pending = false;
-function scheduleRender() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; render(); }); } }
+function scheduleRender() { if (!pending) { pending = true; setTimeout(() => requestAnimationFrame(() => { pending = false; render(); }), 250); } }
 function render() {
   kpis();
   lineChart($('ch-money'), $('lg-money'), seriesFor(c => c.money), compact);
@@ -419,6 +693,7 @@ function render() {
   lineChart($('ch-income'), $('lg-income'), seriesFor(c => c.last_quarter ? c.last_quarter.income : 0), compact);
   barChart($('ch-cmds'));
   table();
+  renderRoutes();
   feed();
 }
 

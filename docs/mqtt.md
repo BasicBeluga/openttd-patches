@@ -13,6 +13,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
     mqtt connect <host> [<port>] [<topic prefix>]   # default port 1883, prefix "openttd"
     mqtt status
     mqtt allow_console on|off                         # off by default
+    mqtt vehicle_events on|off                        # off by default; high volume
     mqtt publish <subtopic> <payload>
     mqtt disconnect
 
@@ -24,6 +25,9 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/gamescript` | out | JSON sent by the GameScript with `GSAdmin.Send()` |
 | `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
 | `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
+| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); the JGRPP tick clock and ticks per day (day length factor) |
+| `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness. Only with `vehicle_events on` |
+| `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
 | `<prefix>/out/chat` | out | chat messages |
 | `<prefix>/out/client/join`, `client/quit` | out | client connects and disconnects |
 | `<prefix>/out/company/new`, `company/remove` | out | company lifecycle |
@@ -34,6 +38,21 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 
 `in/console` gives anyone who can publish to the broker full control of the server.
 Only enable it with an authenticated, access-controlled broker.
+
+## Vehicle events and routes
+
+A route is a shared order list: vehicles sharing orders share a route id. Vehicle events let a
+client draw string diagrams (time against position along the route) and attribute revenue to
+stops. Revenue is settled while a vehicle unloads, before it departs, so the bridge adds up the
+settled amounts per vehicle and reports them with the departure; this bookkeeping lives in the
+bridge and never touches game state.
+
+Volume: the test AIs' town buses produce about 5,800 events per game year per 75 buses.
+At unlimited `game_speed` that is thousands of messages per second; leave vehicle events off
+unless something consumes them.
+
+JGRPP-specific data used: lifetime profit per vehicle, order occupancy per stop, the
+`StateTicks` clock (monotonic across the whole game) and the day length factor.
 
 ## Threading
 
@@ -84,6 +103,7 @@ class MqttEcho extends GSController {
 
 Options for `run.sh`, as environment variables:
 
+- `VEHICLE_EVENTS=1`: turn on vehicle arrive/depart events.
 - `SPEED=<percent>`: game speed, sent to the server's `game_speed` console command.
   `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
   so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
@@ -111,6 +131,9 @@ loading a game resets it to 100.
 - **Replay**: "Load mqtt.log" reads a log written by `run.sh`.
 
 It shows the game date, company and vehicle counts, total money and command count;
+a sortable routes table (vehicles, profit this year, last year and lifetime, profit per vehicle,
+average load); for the selected route a string diagram over the last 30, 90 or 180 days with
+hover details per stop, load and revenue per stop, and a profitability table per vehicle;
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.

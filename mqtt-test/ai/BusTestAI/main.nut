@@ -137,11 +137,18 @@ function BusTestAI::ServeNewTown()
 		return;
 	}
 
-	local line = { a = a.tile, b = b.tile, depot = depot, vehicles = [] };
+	/* Optionally a third stop, making a circular A-B-C line. */
+	local c = null;
+	foreach (cc in candidates) {
+		if (AIMap.DistanceManhattan(cc.tile, b.tile) >= 6 && AIMap.DistanceManhattan(cc.tile, a.tile) >= 6) { c = cc; break; }
+	}
+	if (c != null && !AIRoad.BuildDriveThroughRoadStation(c.tile, c.tile + c.axis, AIRoad.ROADVEHTYPE_BUS, AIStation.STATION_NEW)) c = null;
+
+	local line = { a = a.tile, b = b.tile, c = (c == null ? null : c.tile), depot = depot, vehicles = [] };
 	this.lines.append(line);
 	this.AddBus(line);
 	this.AddBus(line);
-	AILog.Info("Serving " + AITown.GetName(town) + " with " + line.vehicles.len() + " buses");
+	AILog.Info("Serving " + AITown.GetName(town) + " with " + line.vehicles.len() + " buses, " + (line.c == null ? 2 : 3) + " stops");
 }
 
 function BusTestAI::BuildDepotNear(stop)
@@ -172,6 +179,7 @@ function BusTestAI::AddBus(line)
 	if (line.vehicles.len() == 0) {
 		AIOrder.AppendOrder(v, line.a, AIOrder.OF_NONE);
 		AIOrder.AppendOrder(v, line.b, AIOrder.OF_NONE);
+		if (line.c != null) AIOrder.AppendOrder(v, line.c, AIOrder.OF_NONE);
 	} else {
 		AIOrder.ShareOrders(v, line.vehicles[0]);
 	}

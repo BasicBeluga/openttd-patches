@@ -66,6 +66,7 @@
 #include "road_layout_func.h"
 #include "script/api/script_event_types.hpp"
 
+#include "network/network_mqtt.h"
 #include "table/strings.h"
 #include "table/pricebase.h"
 
@@ -1414,6 +1415,7 @@ CargoPayment::~CargoPayment()
 
 	SubtractMoneyFromCompany(_current_company, CommandCost(this->front->GetExpenseType(true), -this->route_profit));
 	this->front->profit_this_year += (this->visual_profit + this->visual_transfer) << 8;
+	NetworkMqttVehicleIncome(this->front, static_cast<int64_t>(this->visual_profit + this->visual_transfer));
 
 	const Vehicle *moving_front = this->front->GetMovingFront();
 	if (this->route_profit != 0 && IsLocalCompany() && !PlayVehicleSound(this->front, VehicleSoundEvent::LoadUnload)) {
