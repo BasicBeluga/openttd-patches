@@ -26,6 +26,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
 | `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
 | `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
+| `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
 | `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
 | `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
 | `<prefix>/out/chat` | out | chat messages |
@@ -53,6 +54,23 @@ unless something consumes them.
 
 JGRPP-specific data used: lifetime profit per vehicle, order occupancy per stop, the
 `StateTicks` clock (monotonic across the whole game) and the day length factor.
+
+## Cargodist: `cargo/monthly`
+
+For each cargo with a link graph: its `cargo` id, `label`, `name` and distribution type
+(`manual`, `asymmetric`, `symmetric`, or JGRPP's `asymmetric_equal` and `asymmetric_nearest`), then:
+
+- `stations`: per station in the link graph its name, owner, map position, `link_graph`
+  (the connected network it belongs to), `supply` per month and `acceptance` from the link
+  graph, cargo `waiting` and `reserved` (being loaded), `rating` in percent (`-1` before
+  any), and `planned`: the monthly flow cargodist plans through the station.
+- `links`: per link (one per direction) `from` and `to` station, monthly `capacity` and
+  `usage`, `planned` monthly flow over it, cargo `waiting` at the origin to travel over it,
+  and the average `travel_time` in ticks.
+
+Capacity, usage, supply and planned flows are scaled to a month exactly as in the game's
+link graph overlay. With manual distribution there are no planned flows, and `waiting`
+per link is 0 because cargo is not assigned to a next hop.
 
 ## Timetables and scheduled dispatch
 
@@ -131,6 +149,8 @@ Options for `run.sh`, as environment variables:
   month is about one real minute.
 - `LOAD=<savegame>`: resume a saved map instead of generating one.
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
+- `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
+  (default `symmetric`), set before the AIs start.
 - `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
   auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
@@ -163,7 +183,12 @@ hover details per stop, load and revenue per stop, and a profitability table per
 For timetabled routes the string diagram adds a dashed line per vehicle where the timetable
 had it, and markers for scheduled dispatch slots; the stops table adds the timetabled travel
 and wait times and, per stop, the share of departures within a day of the timetable and
-the mean lateness. Further:
+the mean lateness. With cargodist data, the stops table also shows each stop's link to the
+next stop (share of capacity used, cargo waiting to take it), and a cargo network card maps
+the link graph: links coloured by how much of their capacity is used, line width by capacity,
+stations sized by cargo waiting in their owner's colour, with tables of the busiest links and
+the stations with most cargo waiting. It zooms to the selected route's network or shows the
+whole map; click a network to zoom in. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.

@@ -1240,6 +1240,7 @@ void NetworkAdminUpdate(AdminUpdateFrequency freq)
 	if (freq == AdminUpdateFrequency::Monthly) {
 		MqttPublishMonthlyEconomy();
 		NetworkMqttPublishFleet();
+		NetworkMqttPublishCargo();
 	}
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {

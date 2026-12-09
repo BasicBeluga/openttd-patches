@@ -5,6 +5,7 @@
 # Set VEHICLE_EVENTS=1 to publish vehicle arrive/depart events (high volume).
 # Set TIMETABLE=1 to give the AI companies JGRPP automatic timetables and auto-separation;
 #   company 3 (if present) uses scheduled dispatch instead (DISPATCH_DAYS=<period>, default 30).
+# Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -31,6 +32,9 @@ sleep 2
 [ "${VEHICLE_EVENTS:-0}" = "1" ] && echo "mqtt vehicle_events on" >&3
 # Start the AIs while paused, so company settings are in place before they build anything.
 [ "$NUM_AI" -gt 0 ] && echo "pause" >&3 && sleep 1
+case "${CARGODIST:-symmetric}" in manual) DIST=0;; asymmetric) DIST=1;; symmetric) DIST=2;; *) DIST="$CARGODIST";; esac
+echo "setting linkgraph.distribution_pax $DIST" >&3
+echo "setting linkgraph.distribution_mail $DIST" >&3
 for ((i = 0; i < NUM_AI; i++)); do echo "start_ai BusTestAI" >&3; sleep 1; done
 if [ "${TIMETABLE:-0}" = "1" ]; then
   for ((i = 1; i <= NUM_AI; i++)); do

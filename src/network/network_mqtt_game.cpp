@@ -15,6 +15,9 @@
 #include "../strings_func.h"
 #include "../date_func.h"
 #include "../map_func.h"
+#include "../cargotype.h"
+#include "../settings_type.h"
+#include "../linkgraph/linkgraph.h"
 #include "../3rdparty/nlohmann/json.hpp"
 
 #include "table/strings.h"
@@ -214,5 +217,85 @@ void NetworkMqttPublishFleet()
 		{"day_length_factor", DayLengthFactor()},
 		{"vehicles", std::move(vehicles)},
 		{"routes", std::move(routes)},
+	});
+}
+
+/**
+ * Publish the cargodist link graph of every cargo that has one: per station its supply and acceptance from the
+ * link graph, waiting cargo, rating and planned flow; per link its capacity, usage and planned flow (all scaled
+ * to a month, as in the link graph overlay), travel time and the cargo waiting at the origin to go via it.
+ * Topic: out/cargo/monthly.
+ */
+void NetworkMqttPublishCargo()
+{
+	if (!NetworkMqttIsActive()) return;
+
+	nlohmann::json cargos = nlohmann::json::array();
+	for (const CargoSpec *cs : CargoSpec::Iterate()) {
+		const CargoType c = cs->Index();
+		nlohmann::json stations = nlohmann::json::array();
+		nlohmann::json links = nlohmann::json::array();
+		for (const Station *st : Station::Iterate()) {
+			const GoodsEntry &ge = st->goods[c];
+			if (!LinkGraph::IsValidID(ge.link_graph)) continue;
+			const LinkGraph &lg = *LinkGraph::Get(ge.link_graph);
+			if (ge.node >= lg.Size()) continue;
+			const auto node = lg[ge.node];
+			stations.push_back({
+				{"station", st->index.base()},
+				{"name", GetString(STR_STATION_NAME, st->index)},
+				{"owner", st->owner.base()},
+				{"x", TileX(st->xy)},
+				{"y", TileY(st->xy)},
+				{"link_graph", ge.link_graph.base()},
+				{"supply", lg.Monthly(node.Supply())},
+				{"acceptance", node.Demand()},
+				{"waiting", ge.CargoAvailableCount()},
+				{"reserved", ge.CargoReservedCount()},
+				{"rating", ge.HasRating() ? ge.rating * 100 / 255 : -1},
+				{"planned", ge.data != nullptr ? ge.data->flows.GetFlow() : 0},
+			});
+			lg.IterateEdgesFromNode(ge.node, [&](NodeID, NodeID to_id, LinkGraph::ConstEdge edge) {
+				if (edge.Capacity() == 0) return;
+				const StationID to = lg[to_id].Station();
+				if (!Station::IsValidID(to)) return;
+				links.push_back({
+					{"from", st->index.base()},
+					{"to", to.base()},
+					{"capacity", lg.Monthly(edge.Capacity())},
+					{"usage", lg.Monthly(edge.Usage())},
+					{"planned", ge.data != nullptr ? ge.data->flows.GetFlowVia(to) : 0},
+					{"waiting", ge.CargoAvailableViaCount(to)},
+					{"travel_time", edge.TravelTime()},
+				});
+			});
+		}
+		if (stations.empty()) continue;
+		const char *dist = "other";
+		switch (_settings_game.linkgraph.GetDistributionType(c)) {
+			case DistributionType::Manual: dist = "manual"; break;
+			case DistributionType::Asymmetric: dist = "asymmetric"; break;
+			case DistributionType::Symmetric: dist = "symmetric"; break;
+			case DistributionType::AsymmetricEqual: dist = "asymmetric_equal"; break; // JGRPP
+			case DistributionType::AsymmetricNearest: dist = "asymmetric_nearest"; break; // JGRPP
+			default: break;
+		}
+		cargos.push_back({
+			{"cargo", c},
+			{"label", std::string(reinterpret_cast<const char *>(&cs->label), 4)},
+			{"name", GetString(cs->name)},
+			{"distribution", dist},
+			{"stations", std::move(stations)},
+			{"links", std::move(links)},
+		});
+	}
+	EconTime::YearMonthDay ymd = EconTime::ConvertDateToYMD(EconTime::CurDate());
+	MqttPublishJson("cargo/monthly", {
+		{"year", ymd.year.base()},
+		{"month", ymd.month + 1},
+		{"date", MqttEconDate()},
+		{"tick", _state_ticks.base()},
+		{"ticks_per_day", DAY_TICKS * DayLengthFactor()},
+		{"cargos", std::move(cargos)},
 	});
 }
