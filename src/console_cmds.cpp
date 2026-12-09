@@ -1043,6 +1043,86 @@ static bool ConGameSpeed(std::span<std::string_view> argv)
 	return true;
 }
 
+static bool ConCompanySetting(std::span<std::string_view> argv)
+{
+	if (argv.size() < 3) {
+		IConsolePrint(CC_HELP, "Show or change a company setting of any company (including AIs). Usage: 'company_setting <company-id> <setting> [<value>]'.");
+		IConsolePrint(CC_HELP, "E.g. 'company_setting 1 vehicle.auto_timetable_by_default 1'. Booleans take 0/1 (or on/off, true/false).");
+		return true;
+	}
+	auto id = ParseType<uint>(argv[1]);
+	if (!id.has_value() || *id < 1 || *id > MAX_COMPANIES || !Company::IsValidID(CompanyID(*id - 1))) {
+		IConsolePrint(CC_ERROR, "Company '{}' does not exist.", argv[1]);
+		return true;
+	}
+	CompanyID cid(*id - 1);
+
+	std::optional<int32_t> value;
+	if (argv.size() >= 4) {
+		std::string_view v = argv[3];
+		if (v == "on" || v == "true") {
+			value = 1;
+		} else if (v == "off" || v == "false") {
+			value = 0;
+		} else {
+			auto parsed = ParseType<int32_t>(v);
+			if (!parsed.has_value()) {
+				IConsolePrint(CC_ERROR, "Invalid value '{}'.", v);
+				return true;
+			}
+			value = *parsed;
+		}
+	}
+
+	extern bool ConsoleCompanySetting(CompanyID cid, std::string_view name, std::optional<int32_t> value, int32_t &current);
+	int32_t current = 0;
+	if (!ConsoleCompanySetting(cid, argv[2], value, current)) {
+		IConsolePrint(CC_ERROR, "Unknown company setting '{}'.", argv[2]);
+		return true;
+	}
+	if (value.has_value()) {
+		IConsolePrint(CC_INFO, "Company {}: {} {} -> {}.", *id, argv[2], current, *value);
+	} else {
+		IConsolePrint(CC_INFO, "Company {}: {} = {}.", *id, argv[2], current);
+	}
+	return true;
+}
+
+static bool ConScheduledDispatch(std::span<std::string_view> argv)
+{
+	if (argv.size() < 3) {
+		IConsolePrint(CC_HELP, "Give every route of a company without a dispatch schedule an evenly spaced scheduled dispatch at its first stop.");
+		IConsolePrint(CC_HELP, "Usage: 'scheduled_dispatch <company-id> <period-days> [<departures-per-period>]' (default: one departure per vehicle on the route).");
+		IConsolePrint(CC_HELP, "Routes using timetable auto-separation are skipped. Intended for test servers.");
+		return true;
+	}
+	auto id = ParseType<uint>(argv[1]);
+	if (!id.has_value() || *id < 1 || *id > MAX_COMPANIES || !Company::IsValidID(CompanyID(*id - 1))) {
+		IConsolePrint(CC_ERROR, "Company '{}' does not exist.", argv[1]);
+		return true;
+	}
+	auto days = ParseType<uint>(argv[2]);
+	if (!days.has_value() || *days < 1 || *days > 365) {
+		IConsolePrint(CC_ERROR, "Invalid period '{}': use 1 to 365 days.", argv[2]);
+		return true;
+	}
+	uint departures = 0;
+	if (argv.size() >= 4) {
+		auto d = ParseType<uint>(argv[3]);
+		if (!d.has_value() || *d < 1 || *d > 64) {
+			IConsolePrint(CC_ERROR, "Invalid number of departures '{}': use 1 to 64.", argv[3]);
+			return true;
+		}
+		departures = *d;
+	}
+	extern uint ConsoleScheduledDispatchForCompany(CompanyID cid, uint period_days, uint departures, uint &skipped);
+	uint skipped = 0;
+	uint n = ConsoleScheduledDispatchForCompany(CompanyID(*id - 1), *days, departures, skipped);
+	IConsolePrint(CC_INFO, "Scheduled dispatch set up on {} route(s) of company {}{}.", n, *id,
+			skipped > 0 ? fmt::format(", {} skipped because they use auto-separation", skipped) : std::string{});
+	return true;
+}
+
 static bool ConMqtt(std::span<std::string_view> argv)
 {
 	if (argv.size() < 2) {
@@ -4640,6 +4720,8 @@ void IConsoleStdLibRegister()
 	IConsole::CmdRegister("rcon",                    ConRcon,             ConHookNeedNetwork);
 	IConsole::CmdRegister("mqtt",                    ConMqtt,             ConHookServerOnly);
 	IConsole::CmdRegister("game_speed",              ConGameSpeed,        ConHookServerOnly);
+	IConsole::CmdRegister("company_setting",         ConCompanySetting,   ConHookServerOnly);
+	IConsole::CmdRegister("scheduled_dispatch",      ConScheduledDispatch, ConHookServerOnly);
 	IConsole::CmdRegister("settings_access",         ConSettingsAccess,   ConHookNeedNetwork);
 
 	IConsole::CmdRegister("join",                    ConJoinCompany,      ConHookNeedNonDedicatedOrNoNetwork);

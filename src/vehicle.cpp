@@ -3431,8 +3431,6 @@ void Vehicle::BeginLoading()
 		assert_tile(IsTileType(this->tile, TileType::Station) || this->type == VehicleType::Ship, this->tile);
 	}
 
-	NetworkMqttVehicleArrived(this);
-
 	bool no_load_prepare = false;
 	if (this->current_order.IsType(OT_GOTO_STATION) &&
 			this->current_order.GetDestination() == this->last_station_visited) {
@@ -3549,6 +3547,9 @@ void Vehicle::BeginLoading()
 	Station::Get(this->last_station_visited)->MarkTilesDirty(true);
 	this->cur_speed = 0;
 	this->MarkDirty();
+
+	/* After the timetable update above, so the reported lateness is current. */
+	NetworkMqttVehicleArrived(this);
 }
 
 /**
@@ -3595,8 +3596,6 @@ void Vehicle::LeaveStation()
 	delete this->cargo_payment;
 	dbg_assert(this->cargo_payment == nullptr); // cleared by ~CargoPayment
 
-	NetworkMqttVehicleDeparting(this);
-
 	this->vehicle_flags.Reset(VehicleFlag::ConditionalOrderWait);
 	this->vehicle_flags.Reset(VehicleFlag::StopLoading);
 
@@ -3612,6 +3611,8 @@ void Vehicle::LeaveStation()
 
 	/* Only update the timetable if the vehicle was supposed to stop here. */
 	if (this->current_order.GetNonStopType() != ONSF_STOP_EVERYWHERE) UpdateVehicleTimetable(this, false);
+
+	NetworkMqttVehicleDeparting(this);
 
 	CargoTypes cargoes_can_load_unload = this->current_order.FilterLoadUnloadTypeCargoMask([&](const Order *o, CargoType cargo) {
 		return (o->GetCargoLoadType(cargo) != OrderLoadType::NoLoad) || (o->GetCargoUnloadType(cargo) != OrderUnloadType::NoUnload);

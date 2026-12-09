@@ -110,8 +110,11 @@ td.rname { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; padding: 5px 12px; background: var(--surface-1); }
 .seg button[aria-pressed="true"] { background: var(--series-1); color: #fff; }
-.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 8px 24px; }
-td.barcol, th.barcol { text-align: left; min-width: 150px; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(600px, 100%), 1fr)); gap: 8px 24px; }
+td.barcol, th.barcol { text-align: left; min-width: 120px; }
+.nowrap { white-space: nowrap; }
+.sub2 { font-size: 11px; color: var(--text-secondary); }
+.tag { font-size: 11px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--grid); color: var(--text-secondary); }
 .hbar, .dbar { display: inline-block; position: relative; width: 90px; height: 10px; vertical-align: middle; margin-right: 8px; background: var(--grid); border-radius: 4px; overflow: hidden; }
 .hbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--series-1); border-radius: 4px; }
 .dbar i { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
@@ -151,6 +154,7 @@ td.barcol, th.barcol { text-align: left; min-width: 150px; }
     <div class="card wide" id="route-detail" hidden>
       <div class="rdhead"><div><h2 id="rd-title"></h2><p class="sub" id="rd-sub"></p></div><div class="seg" id="rd-window" role="group" aria-label="Time window"></div></div>
       <h3>String diagram</h3><p class="sub">Time runs left to right; each line is one vehicle moving between stops (flat = dwelling at a stop). Hover a line for details.</p>
+      <p class="sub" id="rd-plan"><label><input type="checkbox" id="rd-plan-cb" checked> Show the timetable</label>: dashed lines are where the timetable had each vehicle (actual time minus its lateness), so a solid line right of its dashed twin is running late. ▼ marks scheduled dispatch slots.</p>
       <div id="rd-string"></div>
       <div class="split">
         <div><h3>Stops</h3><div id="rd-stops" class="tablewrap"></div></div>
@@ -453,13 +457,13 @@ function kpis() {
 
 /* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
 const DAY_WINDOWS = [30, 90, 180];
-const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null };
+const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true };
 
 function addVehicleEvent(kind, j) {
   if (j.route < 0) return;
   let list = state.vev.get(j.route);
   if (!list) { list = []; state.vev.set(j.route, list); }
-  list.push({ kind, v: j.v, unit: j.unit, tick: j.tick, station: j.station, order: j.order, income: j.income || 0, load: j.load, late: j.late });
+  list.push({ kind, v: j.v, unit: j.unit, tick: j.tick, station: j.station, order: j.order, income: j.income || 0, load: j.load, late: j.late, tt: !!j.tt });
   if (j.tick > state.lastTick) state.lastTick = j.tick;
   state.anchor = { tick: j.tick, date: j.date };
   state.vevCount++;
@@ -500,9 +504,33 @@ function routeRows() {
       profit_this_year: sum('profit_this_year'), profit_last_year: sum('profit_last_year'), profit_lifetime: sum('profit_lifetime'),
       per_vehicle: vs.length ? sum('profit_last_year') / vs.length : 0,
       load: occ.length ? occ.reduce((a, s) => a + s.occupancy, 0) / occ.length : -1,
+      mode: timetableMode(r, vs), ...punctuality(r.route),
     };
   });
 }
+
+/* How the route is timetabled, from the JGRPP vehicle flags. */
+function timetableMode(r, vs) {
+  const any = k => vs.some(v => v.timetable && v.timetable[k]);
+  if (any('scheduled_dispatch') && (r.dispatch_schedules || []).length) return 'Scheduled dispatch';
+  if (any('separation')) return 'Auto-separation';
+  if (any('automate')) return 'Auto timetable';
+  if (r.timetable_complete) return 'Timetabled';
+  return 'None';
+}
+/* Departures in the selected window from vehicles running to a timetable: on-time share and mean lateness (days).
+   On time means within one day either side; JGRPP lateness is negative when early. */
+function punctuality(route, station) {
+  const t0 = state.lastTick - ui.windowDays * tpd();
+  let n = 0, ok = 0, sum = 0;
+  for (const e of state.vev.get(route) || []) {
+    if (e.kind !== 'd' || !e.tt || e.tick < t0 || (station !== undefined && e.station !== station)) continue;
+    n++; sum += e.late; if (Math.abs(e.late) <= tpd()) ok++;
+  }
+  return { tt_n: n, on_time: n ? 100 * ok / n : -1, avg_late: n ? sum / n / tpd() : null };
+}
+const fmtLate = d => d === null ? '–' : (Math.abs(d) < 0.05 ? 'on time' : `${Math.abs(d).toFixed(1)} d ${d > 0 ? 'late' : 'early'}`);
+const fmtDays = t => t < 0 ? '–' : (t / tpd()).toFixed(1) + ' d';
 
 function routesTable() {
   const host = $('routes');
@@ -514,12 +542,13 @@ function routesTable() {
     ui.route = (withEvents || rows[0]).r.route;
   }
   const cols = [['name', 'Route'], ['vehicles', 'Vehicles'], ['profit_this_year', 'Profit this year'], ['profit_last_year', 'Profit last year'],
-    ['profit_lifetime', 'Lifetime profit'], ['per_vehicle', 'Per vehicle, last year'], ['load', 'Avg load']];
+    ['profit_lifetime', 'Lifetime profit'], ['per_vehicle', 'Per vehicle, last year'], ['load', 'Avg load'], ['mode', 'Timetable'], ['on_time', 'On time']];
   const th = cols.map(([k, label]) => `<th><button class="sortbtn" data-k="${k}" aria-sort="${ui.sort === k ? (ui.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${label}${ui.sort === k ? (ui.sortDir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('');
   host.innerHTML = `<table class="routes"><thead><tr>${th}</tr></thead><tbody>` + rows.map(x =>
     `<tr data-r="${x.r.route}" class="${x.r.route === ui.route ? 'sel' : ''}" tabindex="0"><td class="rname"><i class="swatch" style="background:${colorVar(x.r.company)}"></i> ${esc(x.name)}</td>` +
     `<td>${x.vehicles}</td><td class="${x.profit_this_year < 0 ? 'neg' : ''}">${full(x.profit_this_year)}</td><td class="${x.profit_last_year < 0 ? 'neg' : ''}">${full(x.profit_last_year)}</td>` +
-    `<td class="${x.profit_lifetime < 0 ? 'neg' : ''}">${full(x.profit_lifetime)}</td><td class="${x.per_vehicle < 0 ? 'neg' : ''}">${full(x.per_vehicle)}</td><td>${x.load < 0 ? '–' : Math.round(x.load) + '%'}</td></tr>`).join('') +
+    `<td class="${x.profit_lifetime < 0 ? 'neg' : ''}">${full(x.profit_lifetime)}</td><td class="${x.per_vehicle < 0 ? 'neg' : ''}">${full(x.per_vehicle)}</td><td>${x.load < 0 ? '–' : Math.round(x.load) + '%'}</td><td>${x.mode}</td>` +
+    `<td title="${x.tt_n} timetabled departures in the last ${ui.windowDays} days; mean ${fmtLate(x.avg_late)}">${x.on_time < 0 ? '–' : Math.round(x.on_time) + '%'}</td></tr>`).join('') +
     '</tbody></table>';
   host.querySelectorAll('.sortbtn').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.k;
@@ -558,7 +587,7 @@ function stringDiagram(host, row) {
   const axis = routeAxis(row.r);
   const W = Math.max(260, host.clientWidth), H = Math.max(220, 60 + axis.stops.length * 46);
   const nameW = W < 520 ? 84 : 150;
-  const m = { l: nameW, r: 12, t: 10, b: 24 };
+  const m = { l: nameW, r: 12, t: 18, b: 24 };
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
   const t1 = state.lastTick, t0 = t1 - ui.windowDays * tpd();
   const x = t => m.l + ((t - t0) / (t1 - t0)) * iw;
@@ -579,14 +608,38 @@ function stringDiagram(host, row) {
     g += `<line x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${m.t + ih}" stroke="var(--grid)"/><text x="${x(t)}" y="${H - 6}" text-anchor="middle">${fmtDay(tickDate(t))}</text>`;
   }
 
-  /* One path per vehicle: dwell = flat segment at the stop, travel = diagonal to the next stop. */
+  /* Scheduled dispatch: a marker on the dispatching stop for every slot in the window. */
+  let marks = '';
+  for (const sch of row.r.dispatch_schedules || []) {
+    const stop = axis.stops.find(st => st.dispatch === sch.index);
+    if (!stop || !sch.duration) continue;
+    const yy = y(stop.pos);
+    for (let base = sch.start_tick + Math.floor((t0 - sch.start_tick) / sch.duration) * sch.duration; base <= t1; base += sch.duration) {
+      for (const off of sch.slots) {
+        const t = base + off;
+        if (t < t0 || t > t1 || t < sch.start_tick) continue;
+        marks += `<path d="M${x(t).toFixed(1)},${(yy - 3).toFixed(1)}l-4,-7h8z" style="fill:var(--text-secondary)"><title>Dispatch slot ${fmtDate(tickDate(t))}</title></path>`;
+      }
+    }
+  }
+
+  /* One path per vehicle: dwell = flat segment at the stop, travel = diagonal to the next stop.
+     For vehicles running to a timetable, a dashed line shows where the timetable had them (event time minus lateness). */
   const byV = new Map();
   for (const e of events) { if (!byV.has(e.v)) byV.set(e.v, []); byV.get(e.v).push(e); }
   const hits = [];
   let paths = '';
   for (const [vid, evs] of byV) {
-    let d = '', prev = null, pts = [];
+    let d = '', prev = null, pts = [], plan = '', pprev = false;
     for (const e of evs) {
+      if (e.tt && e.tick >= t0 - 30 * tpd()) {
+        const i = stopIndex(axis, e);
+        if (i >= 0 && !(prev && axis.loop && i === 0 && prev.i === axis.stops.length - 1)) {
+          const px = x(e.tick - e.late).toFixed(1), py = y(axis.stops[i].pos).toFixed(1);
+          plan += pprev ? `L${px},${py}` : `M${px},${py}`;
+          pprev = true;
+        } else pprev = false;
+      } else pprev = false;
       if (e.tick < t0 - 30 * tpd()) { prev = null; continue; }
       const i = stopIndex(axis, e);
       if (i < 0) { prev = null; continue; }
@@ -603,10 +656,11 @@ function stringDiagram(host, row) {
     }
     if (!d) continue;
     const sel = ui.hoverV === vid;
+    if (plan && ui.showPlan) paths += `<path d="${plan}" fill="none" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" opacity="${ui.hoverV === null ? 0.55 : sel ? 0.9 : 0.15}"/>`;
     paths += `<path d="${d}" fill="none" stroke="${colorVar(row.r.company)}" stroke-width="${sel ? 3 : 1.5}" stroke-linejoin="round" opacity="${ui.hoverV === null || sel ? 1 : 0.3}"/>`;
     hits.push({ vid, unit: evs[evs.length - 1].unit, pts });
   }
-  g += `<g clip-path="url(#sdclip)">${paths}</g>`;
+  g += `<g clip-path="url(#sdclip)">${paths}</g>${marks}`;
   g += `<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="String diagram of vehicles on the route over the last ${ui.windowDays} days">${g}</svg>`;
 
@@ -629,7 +683,7 @@ function stringDiagram(host, row) {
       `<div class="r"><span class="n">${e.kind === 'a' ? 'Arrived' : 'Departed'}</span><span class="v">${esc(stationName(e.station))}</span></div>` +
       `<div class="r"><span class="n">When</span><span class="v">${fmtDate(tickDate(e.tick))}</span></div>` +
       (e.kind === 'd' ? `<div class="r"><span class="n">Load on departure</span><span class="v">${e.load < 0 ? '–' : e.load + '%'}</span></div><div class="r"><span class="n">Revenue at stop</span><span class="v">${full(e.income)}</span></div>` : '') +
-      (e.late ? `<div class="r"><span class="n">Timetable</span><span class="v">${Math.round(e.late / tpd())} days ${e.late > 0 ? 'late' : 'early'}</span></div>` : '');
+      (e.tt ? `<div class="r"><span class="n">Timetable</span><span class="v">${fmtLate(e.late / tpd())}</span></div>` : '');
     showTip(ev);
   });
   svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverV !== null) { ui.hoverV = null; stringDiagram(host, row); } });
@@ -644,13 +698,18 @@ function stopTable(row) {
     departs.set(e.station, (departs.get(e.station) || 0) + 1);
   }
   const maxRev = Math.max(1, ...revenue.values());
-  return `<table><thead><tr><th>Stop</th><th class="barcol">Avg load on departure</th><th>Departures</th><th class="barcol">Revenue, last ${ui.windowDays} days</th></tr></thead><tbody>` +
+  const tt = row.r.stops.some(s => s.travel >= 0 || s.wait >= 0);
+  return `<table><thead><tr><th>Stop</th><th class="barcol">Avg load on departure</th><th>Departures</th><th class="barcol">Revenue, last ${ui.windowDays} days</th>` +
+    (tt ? '<th title="Timetabled travel time to this stop, then wait at it">Timetable</th>' : '') + '<th title="Departures within a day of the timetable; mean lateness">On time</th></tr></thead><tbody>' +
     row.r.stops.map(s => {
       const rev = revenue.get(s.station) || 0;
+      const p = punctuality(row.r.route, s.station);
       return `<tr><td>${esc(s.name)}</td>` +
         `<td class="barcol"><span class="hbar"><i style="width:${Math.max(0, s.occupancy)}%"></i></span><span class="bv">${s.occupancy < 0 ? '–' : s.occupancy + '%'}</span></td>` +
         `<td>${departs.get(s.station) || 0}</td>` +
-        `<td class="barcol"><span class="hbar"><i style="width:${(100 * Math.max(0, rev) / maxRev).toFixed(1)}%"></i></span><span class="bv">${full(rev)}</span></td></tr>`;
+        `<td class="barcol"><span class="hbar"><i style="width:${(100 * Math.max(0, rev) / maxRev).toFixed(1)}%"></i></span><span class="bv">${full(rev)}</span></td>` +
+        (tt ? `<td class="nowrap">${fmtDays(s.travel)} + ${fmtDays(s.wait)}${s.dispatch >= 0 ? ' <span class="tag">dispatch</span>' : ''}</td>` : '') +
+        `<td class="nowrap">${p.on_time < 0 ? '–' : Math.round(p.on_time) + '%'}<div class="sub2 ${p.avg_late > 1 ? 'neg' : ''}">${fmtLate(p.avg_late)}</div></td></tr>`;
     }).join('') + '</tbody></table>';
 }
 
@@ -675,7 +734,11 @@ function renderRoutes() {
   $('rd-title').textContent = row.name;
   const f = state.fleet;
   $('rd-sub').textContent = `${companyName(row.r.company)} · ${row.vehicles} vehicles · ${row.r.stops.length} stops` +
-    (f && f.day_length_factor > 1 ? ` · day length ×${f.day_length_factor}` : '');
+    (f && f.day_length_factor > 1 ? ` · day length ×${f.day_length_factor}` : '') +
+    ` · timetable: ${row.mode.toLowerCase()}` + (row.r.timetable_complete ? `, ${fmtDays(row.r.timetable_duration)} round trip` : '') +
+    (row.r.dispatch_schedules || []).map(sc => `, dispatch every ${fmtDays(sc.duration / Math.max(1, sc.slots.length))}`).join('');
+  $('rd-plan').hidden = !row.vs.some(v => v.timetable && v.timetable.started);
+  $('rd-plan-cb').checked = ui.showPlan;
   $('rd-window').innerHTML = DAY_WINDOWS.map(d => `<button data-d="${d}" aria-pressed="${ui.windowDays === d}">${d} days</button>`).join('');
   $('rd-window').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.windowDays = +b.dataset.d; renderRoutes(); }));
   stringDiagram($('rd-string'), row);
@@ -701,6 +764,7 @@ function render() {
 $('feedctl').innerHTML = Object.entries(FEED_KINDS).map(([k, label]) =>
   `<label><input type="checkbox" data-k="${k}" ${feedShow[k] ? 'checked' : ''}> ${label}</label>`).join('');
 $('feedctl').addEventListener('change', ev => { feedShow[ev.target.dataset.k] = ev.target.checked; feed(); });
+$('rd-plan-cb').addEventListener('change', ev => { ui.showPlan = ev.target.checked; renderRoutes(); });
 $('connect').addEventListener('click', connect);
 $('reset').addEventListener('click', () => { resetState(); render(); });
 $('file').addEventListener('change', ev => { const f = ev.target.files[0]; if (f) f.text().then(replay); });

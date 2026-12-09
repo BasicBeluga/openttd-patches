@@ -25,8 +25,8 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/gamescript` | out | JSON sent by the GameScript with `GSAdmin.Send()` |
 | `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
 | `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
-| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); the JGRPP tick clock and ticks per day (day length factor) |
-| `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness. Only with `vehicle_events on` |
+| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
+| `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
 | `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
 | `<prefix>/out/chat` | out | chat messages |
 | `<prefix>/out/client/join`, `client/quit` | out | client connects and disconnects |
@@ -53,6 +53,27 @@ unless something consumes them.
 
 JGRPP-specific data used: lifetime profit per vehicle, order occupancy per stop, the
 `StateTicks` clock (monotonic across the whole game) and the day length factor.
+
+## Timetables and scheduled dispatch
+
+Arrival and departure events carry the vehicle's lateness against its timetable, so the time
+the timetable planned for each event is `tick - late`. For a vehicle on scheduled dispatch,
+JGRPP measures lateness from its dispatch slot. Lateness only means something once the
+timetable has started (`tt`).
+
+Two server console commands, for test servers, set timetables up for AI companies; each
+change is sent as a normal command on the company's behalf, so every client applies it:
+
+- `company_setting <company-id> <setting> [<value>]` reads or changes a company setting,
+  e.g. `company_setting 1 vehicle.auto_timetable_by_default 1`. Company ids are 1-based,
+  as in `start_ai` and the company list. The two settings used for testing,
+  `vehicle.auto_timetable_by_default` and `vehicle.auto_separation_by_default`, apply to
+  vehicles built afterwards.
+- `scheduled_dispatch <company-id> <period-days> [<departures>]` gives every route of the
+  company that has no dispatch schedule yet one schedule at its first station:
+  `<departures>` evenly spaced slots per period (default: one per vehicle on the route),
+  a maximum delay of one slot spacing, and scheduled dispatch turned on. It skips routes
+  that use auto-separation, because JGRPP does not allow both on one route.
 
 ## Threading
 
@@ -110,6 +131,11 @@ Options for `run.sh`, as environment variables:
   month is about one real minute.
 - `LOAD=<savegame>`: resume a saved map instead of generating one.
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
+- `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
+  auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
+  sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
+  The AIs are started while the game is paused so these settings are in place before they
+  build anything.
 - `OTTD_ARGS`: extra arguments for openttd, e.g. `OTTD_ARGS="-d script=4"` to see AI logs.
 
 ## Fast-forward: `game_speed`
@@ -132,8 +158,12 @@ loading a game resets it to 100.
 
 It shows the game date, company and vehicle counts, total money and command count;
 a sortable routes table (vehicles, profit this year, last year and lifetime, profit per vehicle,
-average load); for the selected route a string diagram over the last 30, 90 or 180 days with
-hover details per stop, load and revenue per stop, and a profitability table per vehicle;
+average load, timetable mode, share of timetabled departures on time); for the selected route a string diagram over the last 30, 90 or 180 days with
+hover details per stop, load and revenue per stop, and a profitability table per vehicle.
+For timetabled routes the string diagram adds a dashed line per vehicle where the timetable
+had it, and markers for scheduled dispatch slots; the stops table adds the timetabled travel
+and wait times and, per stop, the share of departures within a day of the timetable and
+the mean lateness. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.

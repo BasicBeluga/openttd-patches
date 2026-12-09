@@ -70,6 +70,7 @@ static nlohmann::json MqttVehicleEvent(const Vehicle *v)
 		{"tick", _state_ticks.base()},
 		{"date", MqttEconDate()},
 		{"late", v->lateness_counter},
+		{"tt", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)},
 	};
 }
 
@@ -139,6 +140,14 @@ void NetworkMqttPublishFleet()
 			{"age_days", v->age.base()},
 			{"reliability", v->reliability * 100 / 0x10000},
 			{"late", v->lateness_counter},
+			{"timetable", {
+				{"started", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)},
+				{"start_tick", v->timetable_start.base()},
+				{"autofill", v->vehicle_flags.Test(VehicleFlag::AutofillTimetable)},
+				{"automate", v->vehicle_flags.Test(VehicleFlag::AutomateTimetable)}, // JGRPP
+				{"separation", v->vehicle_flags.Test(VehicleFlag::TimetableSeparation)}, // JGRPP
+				{"scheduled_dispatch", v->vehicle_flags.Test(VehicleFlag::ScheduledDispatch)}, // JGRPP
+			}},
 		});
 		if (v->orders != nullptr) routes_seen.insert(v->orders);
 	}
@@ -160,14 +169,38 @@ void NetworkMqttPublishFleet()
 				{"y", TileY(st->xy)},
 				/* JGRPP order occupancy: average load on departure for this order, 0..100, or -1 if unknown. */
 				{"occupancy", o->GetOccupancy() == 0 ? -1 : o->GetOccupancy() - 1},
+				/* Timetable in ticks: travel to this stop from the previous order, and wait here; -1 when not timetabled. */
+				{"travel", o->IsTravelTimetabled() ? static_cast<int64_t>(o->GetTravelTime()) : -1},
+				{"wait", o->IsWaitTimetabled() ? static_cast<int64_t>(o->GetWaitTime()) : -1},
+				{"dispatch", o->GetDispatchScheduleIndex()}, // JGRPP scheduled dispatch schedule index, -1 if none
 			});
 		}
+		/* JGRPP scheduled dispatch: departure slots repeat every 'duration' ticks from 'start_tick'. */
+		nlohmann::json schedules = nlohmann::json::array();
+		for (uint i = 0; i < ol->GetScheduledDispatchScheduleCount(); i++) {
+			const DispatchSchedule &ds = ol->GetDispatchScheduleByIndex(i);
+			if (!ds.IsScheduledDispatchValid()) continue;
+			nlohmann::json slots = nlohmann::json::array();
+			for (const DispatchSlot &slot : ds.GetScheduledDispatch()) slots.push_back(slot.offset);
+			schedules.push_back({
+				{"index", i},
+				{"name", ds.ScheduleName()},
+				{"start_tick", ds.GetScheduledDispatchStartTick().base()},
+				{"duration", ds.GetScheduledDispatchDuration()},
+				{"max_delay", ds.GetScheduledDispatchDelay()},
+				{"slots", std::move(slots)},
+			});
+		}
+
 		const Vehicle *first = ol->GetFirstSharedVehicle();
 		routes.push_back({
 			{"route", ol->index.base()},
 			{"company", first != nullptr ? first->owner.base() : 0},
 			{"vehicles", ol->GetNumVehicles()},
+			{"timetable_complete", ol->IsCompleteTimetable()},
+			{"timetable_duration", static_cast<int64_t>(ol->GetTimetableDurationIncomplete())},
 			{"stops", std::move(stops)},
+			{"dispatch_schedules", std::move(schedules)},
 		});
 	}
 
