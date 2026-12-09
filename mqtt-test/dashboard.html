@@ -998,6 +998,8 @@ function geoMap(c, g) {
   svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverLink) { ui.hoverLink = null; geoMap(c, g); } });
 }
 /* ---------- subway map ---------- */
+let downloadsApi = null;
+if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { downloadsApi = d; }, () => {});
 /* Directions at 45 degree steps, clockwise from east (screen y runs down). */
 const OCT = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const octDiff = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
@@ -1210,9 +1212,12 @@ function subwayMap(c, g) {
     svg.setAttribute('font-family', 'system-ui, -apple-system, "Segoe UI", sans-serif');
     svg.setAttribute('width', svg.viewBox.baseVal.width);
     const text = new XMLSerializer().serializeToString(svg).replace(/var\((--[\w-]+)\)/g, (_, v) => css(v) || '#000');
+    const filename = `network-${g.id}.svg`;
+    /* Inside the Claude artifact viewer a page saves files through its downloads capability. */
+    if (downloadsApi) { downloadsApi.save({ filename, data: text }).catch(e => { if (e && e.code !== 'declined') setStatus('bad', 'Could not save the SVG here'); }); return; }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
-    a.download = `network-${g.id}.svg`;
+    a.download = filename;
     a.click();
   });
 
