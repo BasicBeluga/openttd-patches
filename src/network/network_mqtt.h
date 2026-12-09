@@ -41,5 +41,6 @@ void NetworkMqttVehicleIncome(const Vehicle *v, int64_t income);
 void NetworkMqttVehicleDeparting(const Vehicle *v);
 void NetworkMqttPublishFleet();
 void NetworkMqttPublishCargo();
+void NetworkMqttPublishMap();
 
 #endif /* NETWORK_MQTT_H */

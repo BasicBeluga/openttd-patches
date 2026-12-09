@@ -59,6 +59,7 @@ h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
 input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
 #url { width: 220px; } #prefix { width: 90px; }
 button, .filebtn { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+a.filebtn { text-decoration: none; }
 button:hover, .filebtn:hover { border-color: var(--axis); }
 .filebtn input { display: none; }
 .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); }
@@ -139,6 +140,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
       <button id="connect">Connect</button>
       <label class="filebtn">Load mqtt.log<input id="file" type="file" accept=".log,.txt"></label>
       <button id="reset" title="Clear all data">Clear</button>
+      <a class="filebtn" href="world.html" title="The map in 3D (map/tiles)">3D world</a>
     </div>
   </header>
 

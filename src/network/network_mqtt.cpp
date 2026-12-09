@@ -16,6 +16,7 @@
 #include "core/config.h"
 #include "../game/game.hpp"
 #include "../script/api/script_event_types.hpp"
+#include "../openttd.h"
 #include <mosquitto.h>
 #include <atomic>
 #include <deque>
@@ -39,6 +40,7 @@ static std::string _mqtt_prefix;            ///< Topic prefix; written only whil
 static std::string _mqtt_host;              ///< Broker host, for status output.
 static uint16_t _mqtt_port = 0;             ///< Broker port, for status output.
 static std::atomic<bool> _mqtt_connected{false};
+static std::atomic<bool> _mqtt_map_pending{false}; ///< Publish the map on the game thread after (re)connecting.
 static bool _mqtt_allow_console = false;    ///< Whether <prefix>/in/console may execute console commands.
 static bool _mqtt_lib_initialised = false;
 static bool _mqtt_vehicle_events = false; ///< Whether to publish per-vehicle arrive/depart events.
@@ -53,6 +55,7 @@ static void MqttOnConnect(struct mosquitto *mosq, void *, int rc)
 {
 	if (rc != 0) return;
 	_mqtt_connected = true;
+	_mqtt_map_pending = true;
 	std::string status = _mqtt_prefix + "/out/status";
 	mosquitto_publish(mosq, nullptr, status.c_str(), 6, "online", 1, true);
 	std::string in = _mqtt_prefix + "/in/#";
@@ -187,6 +190,11 @@ void NetworkMqttPublish(std::string_view subtopic, std::string_view payload, boo
 void NetworkMqttLoop()
 {
 	if (_mqtt == nullptr) return;
+
+	if (_mqtt_map_pending && _mqtt_connected && _game_mode == GameMode::Normal) {
+		_mqtt_map_pending = false;
+		NetworkMqttPublishMap();
+	}
 
 	std::deque<MqttInbound> work;
 	{
