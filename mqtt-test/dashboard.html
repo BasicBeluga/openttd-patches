@@ -478,7 +478,7 @@ function kpis() {
 
 /* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
 const DAY_WINDOWS = [30, 90, 180];
-const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'matrix', hoverSeg: null };
+const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'subway', hoverSeg: null, hoverEdge: null };
 
 function addVehicleEvent(kind, j) {
   if (j.route < 0) return;
@@ -876,9 +876,9 @@ function cargoNetwork() {
   if (!g) { $('cn-detail').hidden = true; return; }
   $('cn-title').textContent = g.name;
   $('cn-dsub').textContent = `${g.stations.length} stations · ${g.links.length} links` + (ui.cnFollow && routeGraph(c) === g.id ? ' · the selected route\'s network' : '');
-  $('cn-view').innerHTML = [['matrix', 'Where cargo goes'], ['map', 'Geographic']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${ui.cnView === k}">${l}</button>`).join('');
+  $('cn-view').innerHTML = [['subway', 'Subway map'], ['matrix', 'Where cargo goes'], ['map', 'Geographic']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${ui.cnView === k}">${l}</button>`).join('');
   $('cn-view').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.cnView = b.dataset.v; cargoNetwork(); }));
-  if (ui.cnView === 'map') geoMap(c, g); else flowMatrix(c, g);
+  if (ui.cnView === 'map') geoMap(c, g); else if (ui.cnView === 'matrix') flowMatrix(c, g); else subwayMap(c, g);
 
   const st = new Map(c.stations.map(x => [x.station, x]));
   const name = id => st.has(id) ? st.get(id).name : `Station ${id}`;
@@ -997,6 +997,256 @@ function geoMap(c, g) {
   });
   svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverLink) { ui.hoverLink = null; geoMap(c, g); } });
 }
+/* ---------- subway map ---------- */
+/* Directions at 45 degree steps, clockwise from east (screen y runs down). */
+const OCT = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const octDiff = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
+
+/*
+ * Schematic layout of one network, like a subway map: every station once, lines at 0/45/90 degrees,
+ * stops evenly spaced. A spanning tree grows from the station most lines call at; each link takes the
+ * free 45 degree direction nearest its real bearing (in the game's view), and a line running through a
+ * station prefers to carry straight on. Links left over (loops) are drawn with one bend.
+ */
+function subwayLayout(c, g) {
+  const inG = new Set(g.stations.map(s => s.station));
+  const st = new Map(g.stations.map(s => [s.station, s]));
+  const types = new Map();
+  for (const v of state.fleet.vehicles) if (!types.has(v.route)) types.set(v.route, v.type);
+  let lines = state.fleet.routes.filter(r => r.stops.length >= 2 && r.stops.every(s => inG.has(s.station)))
+    .map(r => ({ route: r.route, company: r.company, rail: types.get(r.route) === 'train', stops: r.stops.map(s => s.station), names: r.stops.map(s => s.name) }));
+  lines.sort((a, b) => (b.rail - a.rail) || a.route - b.route);
+  lines.forEach((l, i) => { l.index = i; l.colour = `var(--series-${(i % SERIES) + 1})`; });
+  const edges = new Map(), adj = new Map();
+  const ekey = (a, b) => a < b ? `${a}-${b}` : `${b}-${a}`;
+  const addEdge = (a, b, l) => {
+    if (a === b) return;
+    const k = ekey(a, b);
+    if (!edges.has(k)) edges.set(k, { a: Math.min(a, b), b: Math.max(a, b), lines: [] });
+    const e = edges.get(k);
+    if (!e.lines.includes(l)) e.lines.push(l);
+    for (const [x, y] of [[a, b], [b, a]]) { if (!adj.has(x)) adj.set(x, new Set()); adj.get(x).add(y); }
+  };
+  for (const l of lines) {
+    for (let i = 0; i + 1 < l.stops.length; i++) addEdge(l.stops[i], l.stops[i + 1], l);
+    if (!l.rail && l.stops.length >= 3) addEdge(l.stops[l.stops.length - 1], l.stops[0], l);
+  }
+  const nodes = [...adj.keys()];
+  const linesAt = new Map(nodes.map(n => [n, new Set()]));
+  for (const e of edges.values()) for (const l of e.lines) { linesAt.get(e.a).add(l); linesAt.get(e.b).add(l); }
+  const geo = n => { const s = st.get(n); return [s.y - s.x, (s.x + s.y) / 2]; };
+  const bearing = (u, w) => { const [ux, uy] = geo(u), [wx, wy] = geo(w); return ((Math.round(Math.atan2(wy - uy, wx - ux) / (Math.PI / 4)) % 8) + 8) % 8; };
+  const tiles = (u, w) => { const a = st.get(u), b = st.get(w); return Math.abs(a.x - b.x) + Math.abs(a.y - b.y); };
+
+  const pos = new Map(), used = new Map(), dirOf = new Map(), tree = new Set();
+  const free = p => [...pos.values()].every(q => Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.9);
+  const placeFrom = (root, at) => {
+    pos.set(root, at); used.set(root, new Set());
+    const queue = [root];
+    while (queue.length) {
+      const u = queue.shift();
+      const next = [...adj.get(u)].filter(w => !pos.has(w))
+        .sort((a, b) => [...linesAt.get(b)].filter(l => l.rail).length - [...linesAt.get(a)].filter(l => l.rail).length || tiles(u, a) - tiles(u, b));
+      for (const w of next) {
+        const pref = bearing(u, w);
+        /* A line coming into u that carries on to w would rather run straight through. */
+        let inDir = null;
+        for (const l of edges.get(ekey(u, w)).lines) {
+          const i = l.stops.indexOf(u), j = l.stops.indexOf(w);
+          const prev = j === i + 1 ? l.stops[i - 1] : j === i - 1 ? l.stops[i + 1] : undefined;
+          if (prev !== undefined && dirOf.has(`${prev}>${u}`)) { inDir = dirOf.get(`${prev}>${u}`); break; }
+        }
+        const order = [0, 1, 2, 3, 4, 5, 6, 7].sort((a, b) => {
+          const sa = octDiff(a, pref) + (inDir === null ? 0 : 0.6 * octDiff(a, inDir));
+          const sb = octDiff(b, pref) + (inDir === null ? 0 : 0.6 * octDiff(b, inDir));
+          return sa - sb;
+        });
+        /* Even spacing, not scale: a rail link is two steps, a bus link one. */
+        const want = edges.get(ekey(u, w)).lines.some(l => l.rail) ? 2 : 1;
+        let placed = false;
+        for (const d of order) {
+          if (used.get(u).has(d)) continue;
+          for (let len = want; len <= want + 4 && !placed; len++) {
+            const p = [pos.get(u)[0] + OCT[d][0] * len, pos.get(u)[1] + OCT[d][1] * len];
+            if (!free(p)) continue;
+            pos.set(w, p); used.get(u).add(d); used.set(w, new Set([(d + 4) % 8]));
+            dirOf.set(`${u}>${w}`, d); dirOf.set(`${w}>${u}`, (d + 4) % 8);
+            tree.add(ekey(u, w)); queue.push(w); placed = true;
+          }
+          if (placed) break;
+        }
+        if (!placed) { /* crowded: put it further out, anywhere free */
+          for (let len = 2; !placed; len++) for (const d of order) {
+            const p = [pos.get(u)[0] + OCT[d][0] * len, pos.get(u)[1] + OCT[d][1] * len];
+            if (free(p)) { pos.set(w, p); used.set(w, new Set()); tree.add(ekey(u, w)); queue.push(w); placed = true; break; }
+          }
+        }
+      }
+    }
+  };
+  /* Start from the station most lines call at; a network can have more than one component of routes. */
+  const byLines = [...nodes].sort((a, b) => linesAt.get(b).size - linesAt.get(a).size || adj.get(b).size - adj.get(a).size);
+  let ox = 0;
+  for (const n of byLines) {
+    if (pos.has(n)) continue;
+    placeFrom(n, [ox, 0]);
+    ox = Math.max(...[...pos.values()].map(p => p[0])) + 3;
+  }
+  /* Each link's course: straight for the tree, else diagonal then straight (one bend). */
+  for (const [k, e] of edges) {
+    const pa = pos.get(e.a), pb = pos.get(e.b);
+    if (tree.has(k) || pa[0] === pb[0] || pa[1] === pb[1] || Math.abs(pa[0] - pb[0]) === Math.abs(pa[1] - pb[1])) { e.path = [pa, pb]; continue; }
+    const dx = pb[0] - pa[0], dy = pb[1] - pa[1], m = Math.min(Math.abs(dx), Math.abs(dy));
+    e.path = [pa, [pa[0] + Math.sign(dx) * m, pa[1] + Math.sign(dy) * m], pb];
+  }
+  return { lines, edges: [...edges.values()], nodes, pos, linesAt, st };
+}
+
+function offsetPath(pts, d) {
+  if (!d) return pts;
+  const n = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; };
+  return pts.map((p, i) => {
+    const n1 = i > 0 ? n(pts[i - 1], p) : null, n2 = i < pts.length - 1 ? n(p, pts[i + 1]) : null;
+    if (!n1) return [p[0] + n2[0] * d, p[1] + n2[1] * d];
+    if (!n2) return [p[0] + n1[0] * d, p[1] + n1[1] * d];
+    const mx = n1[0] + n2[0], my = n1[1] + n2[1], dot = (mx * n1[0] + my * n1[1]) || 1;
+    return [p[0] + mx * d / dot, p[1] + my * d / dot];
+  });
+}
+/* A polyline with its corners rounded. */
+function roundedD(pts, r) {
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [a, b, c2] = [pts[i - 1], pts[i], pts[i + 1]];
+    const la = Math.hypot(b[0] - a[0], b[1] - a[1]), lc = Math.hypot(c2[0] - b[0], c2[1] - b[1]);
+    const k1 = Math.min(r, la / 2) / la, k2 = Math.min(r, lc / 2) / lc;
+    const p1 = [b[0] - (b[0] - a[0]) * k1, b[1] - (b[1] - a[1]) * k1], p2 = [b[0] + (c2[0] - b[0]) * k2, b[1] + (c2[1] - b[1]) * k2];
+    d += `L${p1[0].toFixed(1)},${p1[1].toFixed(1)}Q${b[0].toFixed(1)},${b[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  const z = pts[pts.length - 1];
+  return d + `L${z[0].toFixed(1)},${z[1].toFixed(1)}`;
+}
+
+function subwayMap(c, g) {
+  const host = $('cn-main');
+  const L = subwayLayout(c, g);
+  if (!L.lines.length) { $('cn-legend').innerHTML = ''; host.innerHTML = '<div class="empty">No routes run entirely within this network.</div>'; return; }
+  const U = 84, WR = 6, WB = 3.5, GAP = 2;
+  const width = l => l.rail ? WR : WB;
+  const xs = [...L.pos.values()].map(p => p[0]), ys = [...L.pos.values()].map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const padX = 170, padY = 50;
+  const W = Math.max(host.clientWidth || 600, (maxX - minX) * U + 2 * padX);
+  const H = (maxY - minY) * U + 2 * padY;
+  const ox = (W - (maxX - minX) * U) / 2;
+  const P = p => [ox + (p[0] - minX) * U, padY + (p[1] - minY) * U];
+  let out = '';
+  const segs = []; /* for label placement and hovering */
+  /* Lines: per link, side by side when several share it, bus feeders under rail. */
+  const drawn = [...L.edges].sort((a, b) => Math.min(...a.lines.map(l => l.rail ? 0 : 1)) - Math.min(...b.lines.map(l => l.rail ? 0 : 1))).reverse();
+  for (const e of drawn) {
+    const pts = e.path.map(P);
+    const ls = [...e.lines].sort((a, b) => a.index - b.index);
+    const total = ls.reduce((a, l) => a + width(l), 0) + GAP * (ls.length - 1);
+    let at = -total / 2;
+    const sel = ui.hoverEdge === e;
+    for (const l of ls) {
+      const off = at + width(l) / 2;
+      at += width(l) + GAP;
+      out += `<path d="${roundedD(offsetPath(pts, off), 26)}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${ui.hoverEdge && !sel ? 0.35 : 1}"/>`;
+    }
+    for (let i = 0; i + 1 < pts.length; i++) segs.push({ e, a: pts[i], b: pts[i + 1] });
+  }
+  /* Stations: an interchange (two or more lines) is one white disc ringed in ink; a stop is a small tick-ring in its line's colour. */
+  const boxes = [];
+  const stationR = new Map();
+  for (const n of L.nodes) {
+    const [x, y] = P(L.pos.get(n));
+    const ls = [...L.linesAt.get(n)];
+    const inter = ls.length > 1;
+    const maxW = Math.max(...L.edges.filter(e => e.a === n || e.b === n).map(e => e.lines.reduce((a, l) => a + width(l), 0) + GAP * (e.lines.length - 1)));
+    const r = inter ? Math.max(8, maxW / 2 + 4) : Math.max(5, maxW / 2 + 2);
+    stationR.set(n, r);
+    out += inter
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="3"/>`
+      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="${ls[0].colour}" stroke-width="3"/>`;
+    boxes.push({ x0: x - r, x1: x + r, y0: y - r, y1: y + r });
+  }
+  /* Labels: of eight spots round the station, the first that crosses no line or other label. */
+  const hitsSeg = b => segs.some(s => {
+    for (let t = 0; t <= 1; t += 0.05) { const x = s.a[0] + (s.b[0] - s.a[0]) * t, y = s.a[1] + (s.b[1] - s.a[1]) * t; if (x > b.x0 - 4 && x < b.x1 + 4 && y > b.y0 - 4 && y < b.y1 + 4) return true; }
+    return false;
+  });
+  const overlap = b => boxes.some(o => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  const order = [...L.nodes].sort((a, b) => L.linesAt.get(b).size - L.linesAt.get(a).size);
+  for (const n of order) {
+    const [x, y] = P(L.pos.get(n));
+    const s = L.st.get(n), inter = L.linesAt.get(n).size > 1, r = stationR.get(n);
+    const w = s.name.length * (inter ? 7.4 : 6.8), h = 14, gap = r + 7;
+    const spots = [[gap, 4, 'start'], [-gap, 4, 'end'], [0, -gap - 2, 'middle'], [0, gap + 12, 'middle'],
+      [gap * 0.8, -gap * 0.8, 'start'], [-gap * 0.8, -gap * 0.8, 'end'], [gap * 0.8, gap * 0.8 + 8, 'start'], [-gap * 0.8, gap * 0.8 + 8, 'end']];
+    let best = null;
+    for (const [dx, dy, anchor] of spots) {
+      const tx = x + dx, ty = y + dy, x0 = anchor === 'start' ? tx : anchor === 'end' ? tx - w : tx - w / 2;
+      const b = { x0, x1: x0 + w, y0: ty - h + 3, y1: ty + 3 };
+      const bad = (hitsSeg(b) ? 2 : 0) + (overlap(b) ? 3 : 0) + (b.x0 < 0 || b.x1 > W ? 5 : 0);
+      if (!best || bad < best.bad) best = { bad, tx, ty, anchor, b };
+      if (!bad) break;
+    }
+    boxes.push(best.b);
+    out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}">${esc(s.name)}</text>`;
+  }
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Subway-style map of the network: ${L.lines.length} lines, ${L.nodes.length} stations; the tables below list its links and stations">` +
+    `<rect width="${W}" height="${H}" fill="var(--surface-1)"/>${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
+
+  const owner = l => companyName(l.company);
+  const lineName = l => `${l.names[0]} – ${l.names.length === 2 || l.rail ? l.names[l.names.length - 1] : l.names[1] + ' loop'}`;
+  $('cn-legend').innerHTML = L.lines.map(l => `<span><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${l.rail ? 'Rail' : 'Bus'}: ${esc(lineName(l))} <span style="color:var(--text-secondary)">(${esc(owner(l))})</span></span>`).join('') +
+    `<span><button id="cn-svg">Download SVG</button></span>`;
+  $('cn-svg').addEventListener('click', () => {
+    const svg = host.querySelector('svg').cloneNode(true);
+    svg.querySelector('.hit').remove();
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('font-family', 'system-ui, -apple-system, "Segoe UI", sans-serif');
+    svg.setAttribute('width', svg.viewBox.baseVal.width);
+    const text = new XMLSerializer().serializeToString(svg).replace(/var\((--[\w-]+)\)/g, (_, v) => css(v) || '#000');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+    a.download = `network-${g.id}.svg`;
+    a.click();
+  });
+
+  const svg = host.querySelector('svg');
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const rc = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    let near = null;
+    for (const n of L.nodes) { const [x, y] = P(L.pos.get(n)); const d = Math.hypot(x - mx, y - my) - stationR.get(n); if (d < 6 && (!near || d < near.d)) near = { d, n }; }
+    let ne = null;
+    if (!near) for (const sg of segs) {
+      const dx = sg.b[0] - sg.a[0], dy = sg.b[1] - sg.a[1], LL = dx * dx + dy * dy;
+      const u = LL ? Math.max(0, Math.min(1, ((mx - sg.a[0]) * dx + (my - sg.a[1]) * dy) / LL)) : 0;
+      const d = Math.hypot(sg.a[0] + u * dx - mx, sg.a[1] + u * dy - my);
+      if (d < 10 && (!ne || d < ne.d)) ne = { d, e: sg.e };
+    }
+    const he = ne ? ne.e : null;
+    if (he !== ui.hoverEdge) { ui.hoverEdge = he; subwayMap(c, g); }
+    const row = (k, v) => `<div class="r"><span class="n">${k}</span><span class="v">${v}</span></div>`;
+    if (near) { $('tip').innerHTML = stationTip(L.st.get(near.n), row) + row('Lines', L.linesAt.get(near.n).size); showTip(ev); return; }
+    if (he) {
+      const A = L.st.get(he.a).name, B = L.st.get(he.b).name;
+      let html = `<div class="t">${esc(A)} ↔ ${esc(B)}</div>` + row('Lines', he.lines.map(l => (l.rail ? 'Rail' : 'Bus')).join(', '));
+      for (const [f, t, nf, nt] of [[he.a, he.b, A, B], [he.b, he.a, B, A]]) {
+        const lk = c.links.find(x => x.from === f && x.to === t);
+        if (lk) html += `<div class="r"><span class="n"><b>${esc(nf)} → ${esc(nt)}</b></span><span class="v"></span></div>` + linkRows(lk, row);
+      }
+      $('tip').innerHTML = html; showTip(ev); return;
+    }
+    $('tip').style.display = 'none';
+  });
+  svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverEdge) { ui.hoverEdge = null; subwayMap(c, g); } });
+}
+
 function stationTip(x, row) {
   return `<div class="t">${esc(x.name)}</div>` + row('Owner', esc(companyName(x.owner))) + row('Waiting', full(x.waiting)) +
     row('Rating', x.rating < 0 ? '–' : x.rating + '%') + row('Supply / month', full(x.supply)) + row('Planned flow / month', full(x.planned));

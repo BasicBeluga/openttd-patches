@@ -229,8 +229,12 @@ link to the next stop (capacity, use coloured as in the game's link graph overla
 flow), and the cargo waiting under each stop; the stops table shows the same per link. A cargo
 networks card lists the connected networks of each cargo, most stuck first (a link over 80%
 used, then by cargo waiting). For the selected one (by default the selected route's) it shows
-where cargo goes, as a matrix of planned monthly flow from each origin to each destination, or
-a geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
+a subway map: the network's routes drawn schematically, with no scale, each station once (an
+interchange as one ringed symbol), links at 45° steps in roughly their real direction, stops
+evenly spaced (rail two steps, bus one), lines sharing a link side by side, and rail drawn
+thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
+goes, as a matrix of planned monthly flow from each origin to each destination, or a
+geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
