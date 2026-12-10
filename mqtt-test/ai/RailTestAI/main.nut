@@ -245,8 +245,8 @@ function RailTestAI::BuildTrain(depot, from_station, to_station)
 		local w = AIVehicle.BuildVehicle(depot, kind.wagon);
 		if (AIVehicle.IsValidVehicle(w)) AIVehicle.MoveWagon(w, 0, train, AIVehicle.GetNumWagons(train) - 1);
 	}
-	AIOrder.AppendOrder(train, AIStation.GetLocation(from_station), AIOrder.OF_NONE);
-	AIOrder.AppendOrder(train, AIStation.GetLocation(to_station), AIOrder.OF_NONE);
+	AIOrder.AppendOrder(train, AIStation.GetLocation(from_station), AIOrder.OF_NON_STOP_INTERMEDIATE);
+	AIOrder.AppendOrder(train, AIStation.GetLocation(to_station), AIOrder.OF_NON_STOP_INTERMEDIATE);
 	AIVehicle.StartStopVehicle(train);
 	return train;
 }
@@ -321,8 +321,8 @@ function RailTestAI::BuildFeeder(station)
 		local v = AIVehicle.BuildVehicle(depot, bus);
 		if (!AIVehicle.IsValidVehicle(v)) break;
 		if (f.vehicles.len() == 0) {
-			AIOrder.AppendOrder(v, a, AIOrder.OF_NONE);
-			AIOrder.AppendOrder(v, b, AIOrder.OF_NONE);
+			AIOrder.AppendOrder(v, a, AIOrder.OF_NON_STOP_INTERMEDIATE);
+			AIOrder.AppendOrder(v, b, AIOrder.OF_NON_STOP_INTERMEDIATE);
 		} else {
 			AIOrder.ShareOrders(v, f.vehicles[0]);
 		}
@@ -352,8 +352,8 @@ function RailTestAI::KeepFeeders()
 			local v = AIVehicle.BuildVehicle(f.depot, bus);
 			if (!AIVehicle.IsValidVehicle(v)) break;
 			if (share == null) {
-				AIOrder.AppendOrder(v, f.a, AIOrder.OF_NONE);
-				AIOrder.AppendOrder(v, f.b, AIOrder.OF_NONE);
+				AIOrder.AppendOrder(v, f.a, AIOrder.OF_NON_STOP_INTERMEDIATE);
+				AIOrder.AppendOrder(v, f.b, AIOrder.OF_NON_STOP_INTERMEDIATE);
 				share = v;
 			} else {
 				AIOrder.ShareOrders(v, share);
@@ -365,6 +365,26 @@ function RailTestAI::KeepFeeders()
 }
 
 /* ---------- main ---------- */
+
+/*
+ * Make every station order of this company's vehicles non-stop, so vehicles only stop at the
+ * stations in their orders. Games saved before the AI gave non-stop orders still hold stopping
+ * orders, under which road vehicles and trains also stop at every station they pass, including
+ * other companies' stations (paying infrastructure sharing fees there when sharing is enabled).
+ */
+function RailTestAI::MakeOrdersNonStop()
+{
+	local changed = 0;
+	foreach (v, _ in AIVehicleList()) {
+		for (local i = 0; i < AIOrder.GetOrderCount(v); i++) {
+			if (!AIOrder.IsGotoStationOrder(v, i)) continue;
+			local flags = AIOrder.GetOrderFlags(v, i);
+			if ((flags & AIOrder.OF_NON_STOP_INTERMEDIATE) != 0) continue;
+			if (AIOrder.SetOrderFlags(v, i, flags | AIOrder.OF_NON_STOP_INTERMEDIATE)) changed++;
+		}
+	}
+	if (changed > 0) AILog.Info("Made " + changed + " orders non-stop");
+}
 
 function RailTestAI::Start()
 {
@@ -379,6 +399,7 @@ function RailTestAI::Start()
 	foreach (c, _ in AICargoList()) {
 		if (AICargo.HasCargoClass(c, AICargo.CC_PASSENGERS)) { this.pax = c; break; }
 	}
+	this.MakeOrdersNonStop();
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 
 	local towns = AITownList();

@@ -1205,6 +1205,12 @@ static void MqttPublishMonthlyEconomy()
 			{"expenses_quarter", static_cast<int64_t>(c->cur_economy.expenses)},
 			{"delivered_cargo_quarter", static_cast<int64_t>(c->cur_economy.delivered_cargo.GetSum<OverflowSafeInt64>())},
 			{"company_value", static_cast<int64_t>(c->old_economy[0].company_value)},
+			{"sharing_ytd", {
+				/* Fees paid to other companies for using their infrastructure, and fees received from them.
+				 * Expenses are stored positive, income negative. */
+				{"paid", static_cast<int64_t>(c->yearly_expenses[0][ExpensesType::SharingCost])},
+				{"received", static_cast<int64_t>(-c->yearly_expenses[0][ExpensesType::SharingRevenue])},
+			}},
 			{"last_quarter", {
 				{"income", static_cast<int64_t>(c->old_economy[0].income)},
 				{"expenses", static_cast<int64_t>(c->old_economy[0].expenses)},
@@ -1231,6 +1237,12 @@ static void MqttPublishMonthlyEconomy()
 	MqttPublishJson("economy/monthly", {
 		{"year", CalTime::CurYear().base()},
 		{"month", CalTime::CurMonth() + 1},
+		{"infrastructure_sharing", {
+			{"rail", _settings_game.economy.infrastructure_sharing[0]},
+			{"road", _settings_game.economy.infrastructure_sharing[1]},
+			{"water", _settings_game.economy.infrastructure_sharing[2]},
+			{"air", _settings_game.economy.infrastructure_sharing[3]},
+		}},
 		{"companies", std::move(companies)},
 	});
 }
@@ -1241,7 +1253,9 @@ void NetworkAdminUpdate(AdminUpdateFrequency freq)
 		MqttPublishMonthlyEconomy();
 		NetworkMqttPublishFleet();
 		NetworkMqttPublishCargo();
+		NetworkMqttPublishIndustries();
 	}
+	if (freq == AdminUpdateFrequency::Annually) NetworkMqttPublishMap();
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		for (AdminUpdateType i : EnumRange(AdminUpdateType::End)) {

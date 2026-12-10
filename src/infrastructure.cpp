@@ -26,6 +26,7 @@
 #include "order_dest_func.h"
 #include "strings_func.h"
 #include "scope.h"
+#include "network/network_mqtt.h"
 
 #include "table/strings.h"
 
@@ -34,8 +35,9 @@
  * @param v The vehicle involved
  * @param infra_owner The owner of the infrastructure
  * @param cost Amount to transfer as money fraction (shifted 8 bits to the left)
+ * @param station The station used, or StationID::Invalid() for track
  */
-static void PaySharingFee(Vehicle *v, Owner infra_owner, Money cost)
+static void PaySharingFee(Vehicle *v, Owner infra_owner, Money cost, StationID station = StationID::Invalid())
 {
 	Company *c = Company::Get(v->owner);
 	if (!_settings_game.economy.sharing_payment_in_debt) {
@@ -46,6 +48,7 @@ static void PaySharingFee(Vehicle *v, Owner infra_owner, Money cost)
 	v->profit_this_year -= cost;
 	SubtractMoneyFromCompanyFract(v->owner, CommandCost(ExpensesType::SharingCost, cost));
 	SubtractMoneyFromCompanyFract(infra_owner, CommandCost(ExpensesType::SharingRevenue, -cost));
+	NetworkMqttSharingFee(v, infra_owner.base(), station.base(), static_cast<int64_t>(cost));
 }
 
 /**
@@ -57,7 +60,7 @@ void PayStationSharingFee(Vehicle *v, const Station *st)
 {
 	if (v->owner == st->owner || st->owner == OWNER_NONE || v->type == VehicleType::Train) return;
 	Money cost = _settings_game.economy.sharing_fee[to_underlying(v->type)];
-	PaySharingFee(v, st->owner, (cost << 8) / DAY_TICKS);
+	PaySharingFee(v, st->owner, (cost << 8) / DAY_TICKS, st->index);
 }
 
 /**

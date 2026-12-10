@@ -39,7 +39,12 @@ struct Vehicle;
 void NetworkMqttVehicleArrived(const Vehicle *v);
 void NetworkMqttVehicleIncome(const Vehicle *v, int64_t income);
 void NetworkMqttVehicleDeparting(const Vehicle *v);
+void NetworkMqttSharingFee(const Vehicle *v, uint16_t infra_owner, uint32_t station, int64_t cost_fract);
 void NetworkMqttPublishFleet();
 void NetworkMqttPublishCargo();
+void NetworkMqttPublishIndustries();
+void NetworkMqttPublishMap();
+void NetworkMqttWaitForMap();
+void NetworkMqttMapReport();
 
 #endif /* NETWORK_MQTT_H */
