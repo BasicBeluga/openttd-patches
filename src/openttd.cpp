@@ -86,6 +86,7 @@
 #include "string_func_extra.h"
 #include "industry.h"
 #include "network/network_gui.h"
+#include "network/network_mqtt.h"
 #include "cargopacket.h"
 #include "core/checksum_func.hpp"
 #include "tbtr_template_vehicle_func.h"
@@ -1625,6 +1626,7 @@ void StateGameLoop()
 		OnTick_LinkGraph();
 		TimerManager<TimerGameTick>::Elapsed(1);
 		BasePersistentStorageArray::SwitchMode(PSM_LEAVE_GAMELOOP);
+		NetworkMqttTick();
 
 #ifndef DEBUG_DUMP_COMMANDS
 		{

@@ -36,10 +36,12 @@
 #include "../house.h"
 #include "../landscape.h"
 #include "../console_func.h"
+#include "../openttd.h"
 #include "../3rdparty/nlohmann/json.hpp"
 
 #include "table/strings.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -711,4 +713,182 @@ void NetworkMqttPublishIndustries()
 		{"cargos", std::move(cargo_list)},
 		{"industries", std::move(industries)},
 	});
+}
+
+/* ---------- vehicle heatmap ---------- */
+
+/** Sampling interval of the heatmap in ticks; 0 is off, MQTT_HEATMAP_DAILY one sample per (JGRPP day length scaled) day. */
+static uint32_t _mqtt_heatmap_interval = MQTT_HEATMAP_DAILY;
+
+/** Heatmap counters since the last publish. Bridge bookkeeping only; never part of game state. */
+struct MqttHeatmap {
+	std::unordered_map<uint64_t, uint32_t> counts; ///< Key: tile << 16 | company << 8 | kind; value: samples.
+	uint32_t samples = 0;         ///< Sampling passes so far.
+	uint64_t sample_us = 0;       ///< Time spent sampling, in microseconds.
+	uint64_t from_tick = 0;       ///< State tick of the first pass after the last reset.
+	std::string from_date;        ///< Economy date of that pass.
+	size_t map_size = 0;          ///< Map size the counters belong to; a different map resets them.
+	uint64_t last_tick = 0;       ///< Last state tick sampled; going back means another game was loaded.
+
+	void Reset()
+	{
+		this->counts.clear();
+		this->samples = 0;
+		this->sample_us = 0;
+		this->from_date.clear();
+	}
+};
+static MqttHeatmap _mqtt_heatmap;
+
+/** Heatmap vehicle states, bits 2-3 of the kind byte; bits 0-1 hold the vehicle type. */
+enum MqttHeatState : uint8_t { MHS_MOVING = 0, MHS_WAITING = 1, MHS_LOADING = 2 };
+
+void NetworkMqttSetHeatmapInterval(uint32_t ticks)
+{
+	_mqtt_heatmap_interval = ticks;
+	_mqtt_heatmap.Reset();
+}
+
+uint32_t NetworkMqttHeatmapInterval()
+{
+	return _mqtt_heatmap_interval;
+}
+
+/** The sampling interval in ticks now: a day is longer with a JGRPP day length factor. */
+static uint32_t MqttHeatmapTicks()
+{
+	if (_mqtt_heatmap_interval == MQTT_HEATMAP_DAILY) return DAY_TICKS * DayLengthFactor();
+	return _mqtt_heatmap_interval;
+}
+
+/**
+ * Count every front vehicle on its tile, by owner, vehicle type and state: loading at a station, waiting
+ * (standing still otherwise: at a red signal, queuing for a road stop, broken down) or moving.
+ * Vehicles in a depot, stopped by their owner or crashed are left out. Called every game tick.
+ */
+void NetworkMqttTick()
+{
+	if (_mqtt_heatmap_interval == 0 || !NetworkMqttIsActive() || _game_mode != GameMode::Normal) return;
+	const uint64_t tick = _state_ticks.base();
+	const uint32_t interval = MqttHeatmapTicks();
+	if (interval == 0 || tick % interval != 0) return;
+
+	const auto started = std::chrono::steady_clock::now();
+	MqttHeatmap &hm = _mqtt_heatmap;
+	if (hm.map_size != Map::Size() || tick < hm.last_tick) {
+		hm.Reset();
+		hm.map_size = Map::Size();
+	}
+	hm.last_tick = tick;
+	if (hm.samples == 0) {
+		hm.from_tick = tick;
+		hm.from_date = MqttEconDate();
+	}
+
+	for (const Vehicle *v : Vehicle::Iterate()) {
+		if (!v->IsPrimaryVehicle()) continue;
+		if (v->vehstatus.Any({VehState::Stopped, VehState::Crashed}) || v->IsInDepot()) continue;
+		uint8_t type;
+		switch (v->type) {
+			case VehicleType::Train: type = 0; break;
+			case VehicleType::Road: type = 1; break;
+			case VehicleType::Ship: type = 2; break;
+			case VehicleType::Aircraft: type = 3; break;
+			default: continue;
+		}
+		if (v->tile >= Map::Size()) continue;
+		uint8_t state = MHS_MOVING;
+		if (v->current_order.IsType(OT_LOADING)) {
+			state = MHS_LOADING;
+		} else if (v->cur_speed == 0) {
+			state = MHS_WAITING;
+		}
+		const uint64_t key = (static_cast<uint64_t>(v->tile.base()) << 16) | (static_cast<uint64_t>(v->owner.base() & 0xFF) << 8) | (type | (state << 2));
+		hm.counts[key]++;
+	}
+	hm.samples++;
+	hm.sample_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+}
+
+/**
+ * Publish the heatmap counted since the last publish, then start counting again.
+ * Entries are sorted by tile and packed in four columns (tile uint32, company uint8, kind uint8, count uint32;
+ * little endian), deflated with zlib when available and base64 encoded, like map/tiles.
+ * Topic: out/vehicles/heatmap.
+ */
+void NetworkMqttPublishHeatmap()
+{
+	if (!NetworkMqttIsActive()) return;
+	MqttHeatmap &hm = _mqtt_heatmap;
+	if (_mqtt_heatmap_interval == 0 || hm.samples == 0) return;
+
+	std::vector<std::pair<uint64_t, uint32_t>> entries(hm.counts.begin(), hm.counts.end());
+	std::sort(entries.begin(), entries.end());
+	const size_t n = entries.size();
+	std::vector<uint8_t> packed(n * 10);
+	uint8_t *tiles = packed.data(), *companies = tiles + n * 4, *kinds = companies + n, *counts = kinds + n;
+
+	static const char *type_names[] = {"train", "road", "ship", "aircraft"};
+	struct Totals { uint64_t state[3] = {}; uint32_t tiles = 0; };
+	std::map<std::pair<uint8_t, uint8_t>, Totals> totals; // (company, type)
+	for (size_t i = 0; i < n; i++) {
+		const uint32_t tile = static_cast<uint32_t>(entries[i].first >> 16);
+		const uint8_t company = static_cast<uint8_t>(entries[i].first >> 8);
+		const uint8_t kind = static_cast<uint8_t>(entries[i].first);
+		const uint32_t count = entries[i].second;
+		for (int b = 0; b < 4; b++) {
+			tiles[i * 4 + b] = static_cast<uint8_t>(tile >> (8 * b));
+			counts[i * 4 + b] = static_cast<uint8_t>(count >> (8 * b));
+		}
+		companies[i] = company;
+		kinds[i] = kind;
+		Totals &t = totals[{company, kind & 3}];
+		t.state[(kind >> 2) & 3] += count;
+		t.tiles++;
+	}
+	nlohmann::json total_list = nlohmann::json::array();
+	for (const auto &[key, t] : totals) {
+		total_list.push_back({
+			{"company", key.first}, {"type", type_names[key.second]},
+			{"moving", t.state[MHS_MOVING]}, {"waiting", t.state[MHS_WAITING]}, {"loading", t.state[MHS_LOADING]},
+			{"entries", t.tiles},
+		});
+	}
+
+	std::string encoding = "base64";
+	std::string data;
+#if defined(WITH_ZLIB)
+	if (!packed.empty()) {
+		uLongf packed_len = compressBound(static_cast<uLong>(packed.size()));
+		std::vector<uint8_t> deflated(packed_len);
+		if (compress2(deflated.data(), &packed_len, packed.data(), static_cast<uLong>(packed.size()), 6) == Z_OK) {
+			data = MqttBase64(deflated.data(), packed_len);
+			encoding = "deflate+base64";
+		}
+	}
+#endif
+	if (encoding == "base64") data = MqttBase64(packed.data(), packed.size());
+
+	EconTime::YearMonthDay ymd = EconTime::ConvertDateToYMD(EconTime::CurDate());
+	MqttPublishJson("vehicles/heatmap", {
+		{"year", ymd.year.base()},
+		{"month", ymd.month + 1},
+		{"date", MqttEconDate()},
+		{"tick", _state_ticks.base()},
+		{"from_date", hm.from_date},
+		{"from_tick", hm.from_tick},
+		{"interval", MqttHeatmapTicks()},
+		{"ticks_per_day", DAY_TICKS * DayLengthFactor()},
+		{"samples", hm.samples},
+		{"sample_us", hm.sample_us},
+		{"size_x", Map::SizeX()},
+		{"size_y", Map::SizeY()},
+		{"types", {"train", "road", "ship", "aircraft"}},
+		{"states", {"moving", "waiting", "loading"}},
+		{"entries", n},
+		{"totals", std::move(total_list)},
+		{"encoding", encoding},
+		{"data", std::move(data)},
+	});
+	hm.Reset();
 }

@@ -118,6 +118,13 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 .scrollbox { max-height: 280px; overflow-y: auto; margin-bottom: 12px; }
 .mx td { text-align: center; min-width: 44px; }
 .mx th.rh { text-align: left; }
+.hmctl { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 4px 0 10px; font-size: 12px; color: var(--text-secondary); }
+.hmctl select { font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+.hmctl input[type=range] { width: min(320px, 60vw); }
+.hmtime { display: inline-flex; gap: 8px; align-items: center; }
+#hm-month { font-variant-numeric: tabular-nums; color: var(--text-primary); min-width: 13ch; }
+#hm-canvas { display: block; width: 100%; cursor: crosshair; touch-action: none; }
+.hmramp { display: inline-block; width: 160px; height: 10px; border-radius: 3px; vertical-align: middle; }
 .ctl { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .lk { display: inline-block; width: 22px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
 .tag { font-size: 11px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--grid); color: var(--text-secondary); }
@@ -343,6 +350,21 @@ html[data-theme="openttd"]::-webkit-scrollbar-corner, html[data-theme="openttd"]
         </div>
       </div>
     </div>
+    <div class="card wide" id="hm-card">
+      <h2>Vehicle heatmap</h2>
+      <p class="sub" id="hm-sub">Where vehicles spend their time (<code>vehicles/heatmap</code>): how many vehicles stood on each tile on average over the month, from the server's regular counts. Waiting means standing still away from a loading bay: at a red signal, queuing for a stop, or broken down.</p>
+      <div class="hmctl">
+        <div class="seg" id="hm-type" role="group" aria-label="Vehicle type"></div>
+        <div class="seg" id="hm-state" role="group" aria-label="Vehicle state"></div>
+        <select id="hm-company" aria-label="Company"></select>
+        <span class="hmtime"><input type="range" id="hm-slider" min="0" max="0" value="0" aria-label="Month"><span id="hm-month"></span>
+          <label><input type="checkbox" id="hm-all"> All months</label></span>
+      </div>
+      <div class="legend" id="hm-legend"></div>
+      <canvas id="hm-canvas" height="0" aria-label="Heatmap of vehicle presence over the map"></canvas>
+      <h3>Busiest tiles</h3><p class="sub">For the filters above. Waiting share: of the time vehicles spent there, how much was waiting.</p>
+      <div id="hm-table" class="tablewrap"></div>
+    </div>
     <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table" class="tablewrap"></div></div>
     <div class="card wide">
       <h2>Event feed</h2><p class="sub">Newest first, last 200 events</p>
@@ -361,10 +383,10 @@ const FEED_KINDS = { cmd: 'Commands', company: 'Companies', client: 'Clients', c
 const feedShow = { cmd: false, company: true, client: true, chat: true, gamescript: true, console: true, in: true, other: true };
 const REMOVE_REASON = ['manual removal', 'auto-cleaned', 'bankrupt', 'merged'];
 
-let state;
+let state = null;
 function resetState() {
   state = { status: null, snapshots: [], companies: new Map(), cmdCounts: new Map(), cmdTotal: 0, feed: [], date: null,
-    fleet: null, cargo: null, vev: new Map(), vevCount: 0, lastTick: 0, anchor: null };
+    fleet: null, cargo: null, vev: new Map(), vevCount: 0, lastTick: 0, anchor: null, heat: [], world: null, gen: (state ? state.gen : 0) + 1 };
 }
 resetState();
 
@@ -448,6 +470,9 @@ function handle(topic, payload) {
       state.anchor = { tick: j.tick, date: j.date };
       break;
     case 'cargo/monthly': if (j) state.cargo = j; break;
+    case 'vehicles/heatmap': if (j) addHeatmap(j); break;
+    case 'map/tiles': if (j) addWorld(j); break;
+    case 'industry/monthly': break;
     case 'vehicle/arrive': if (j) addVehicleEvent('a', j); break;
     case 'vehicle/depart': if (j) addVehicleEvent('d', j); break;
     case 'gamescript': addFeed('gamescript', payload); break;
@@ -1511,8 +1536,262 @@ function render() {
   table();
   renderRoutes();
   cargoNetwork();
+  heatmap();
   feed();
 }
+
+/* ---------- vehicle heatmap ---------- */
+const HM_TYPES = [['all', 'All'], ['0', 'Trains'], ['1', 'Road'], ['2', 'Ships'], ['3', 'Aircraft']];
+const HM_STATES = [['all', 'All'], ['0', 'Moving'], ['1', 'Waiting'], ['2', 'Loading']];
+const HM_TYPE_NAMES = ['Trains', 'Road vehicles', 'Ships', 'Aircraft'], HM_STATE_NAMES = ['moving', 'waiting', 'loading'];
+const hmUi = { type: 'all', state: 'all', company: 'all', index: null, follow: true, all: false, cache: null, view: null, drawn: null };
+/* Base64 to bytes, in slices so a big payload never builds one huge intermediate string. */
+function base64Bytes(b64) {
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array(b64.length / 4 * 3 - pad), SLICE = 1 << 22;
+  let o = 0;
+  for (let i = 0; i < b64.length; i += SLICE) {
+    const bin = atob(b64.slice(i, i + SLICE));
+    for (let k = 0; k < bin.length; k++) out[o++] = bin.charCodeAt(k);
+  }
+  return out;
+}
+async function unpack(j) {
+  const bin = base64Bytes(j.data || '');
+  if (j.encoding !== 'deflate+base64' || !bin.length) return bin;
+  const ds = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(ds).arrayBuffer());
+}
+/* A month of heatmap counts: columns of tile (uint32), company, kind (type | state << 2) and count (uint32). */
+function addHeatmap(j) {
+  const gen = state.gen;
+  unpack(j).then(raw => {
+    if (gen !== state.gen) return;
+    const n = j.entries, dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (raw.length < n * 10) throw new Error('heatmap data is short');
+    const tile = new Uint32Array(n), count = new Uint32Array(n);
+    for (let i = 0; i < n; i++) { tile[i] = dv.getUint32(i * 4, true); count[i] = dv.getUint32(n * 6 + i * 4, true); }
+    const { data, ...meta } = j;
+    state.heat.push({ ...meta, tile, company: raw.slice(n * 4, n * 5), kind: raw.slice(n * 5, n * 6), count });
+    state.heat.sort((a, b) => a.tick - b.tick);
+    hmUi.cache = null; hmUi.drawn = null;
+    scheduleRender();
+  }).catch(e => addFeed('other', `vehicles/heatmap: could not decode (${e.message})`));
+}
+/* The latest map snapshot, as the heatmap's background: only the height and class planes are kept. */
+function addWorld(j) {
+  const gen = state.gen;
+  unpack(j).then(raw => {
+    if (gen !== state.gen) return;
+    const n = j.size_x * j.size_y;
+    if (raw.length < 2 * n) throw new Error('map data is short');
+    state.world = { size_x: j.size_x, size_y: j.size_y, height: raw.slice(0, n), cls: raw.slice(n, 2 * n), towns: j.towns || [], companies: j.companies || [] };
+    hmUi.cache = null; hmUi.drawn = null;
+    scheduleRender();
+  }).catch(e => addFeed('other', `map/tiles: could not decode (${e.message})`));
+}
+const isDark = () => { const [r, g, b] = (getComputedStyle(document.querySelector('.viz-root')).backgroundColor.match(/[\d.]+/g) || [255, 255, 255]).map(Number); return r * 0.3 + g * 0.59 + b * 0.11 < 128; };
+const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+/* Sequential ramp, one hue (orange), from "a little" to "a lot"; on dark it runs from dim to bright. The low end stays
+   clear of the grey ground: a tile a train passes once a month is worth seeing. */
+const HM_RAMP_LIGHT = ['#f7ad78', '#f58b4c', '#f06a25', '#c94e12', '#8a2f05'];
+const HM_RAMP_DARK = ['#a3420f', '#cf5719', '#e76624', '#f6a46b', '#ffe0c4'];
+function rampColor(ramp, t) {
+  const x = Math.max(0, Math.min(1, t)) * (ramp.length - 1), i = Math.min(ramp.length - 2, Math.floor(x)), f = x - i;
+  const a = hexRgb(ramp[i]), b = hexRgb(ramp[i + 1]);
+  return a.map((v, k) => Math.round((v + (b[k] - v) * f) * 255));
+}
+/* Grey background so the orange heat is the only colour: water darkest, built-up tiles a step darker than land. */
+function hmGround(cls, dark) {
+  if (cls === 0) return null;
+  if (cls >= 8 && cls <= 13) return dark ? 22 : 196;          // water
+  if (cls === 14 || cls === 15 || cls === 24) return dark ? 70 : 178; // houses, industries, objects
+  if (cls >= 16 && cls <= 23) return dark ? 92 : 150;         // rail, road, stations, tunnels, bridges
+  return dark ? 40 : 232;                                      // land and trees
+}
+function hmPeriod() {
+  const h = state.heat;
+  if (!h.length) return null;
+  if (hmUi.follow || hmUi.index === null || hmUi.index >= h.length) hmUi.index = h.length - 1;
+  const months = hmUi.all ? h.filter(m => m.size_x === h[h.length - 1].size_x && m.size_y === h[h.length - 1].size_y) : [h[hmUi.index]];
+  return { months, size_x: months[0].size_x, size_y: months[0].size_y, samples: months.reduce((a, m) => a + m.samples, 0) };
+}
+/* Per tile, for the selected company: average vehicles present, per type and state (12 values). */
+function hmAggregate(p) {
+  const key = `${state.gen}|${hmUi.all ? 'all' : hmUi.index}|${hmUi.company}|${state.heat.length}`;
+  if (hmUi.cache && hmUi.cache.key === key) return hmUi.cache;
+  const tiles = new Map(), comp = hmUi.company === 'all' ? -1 : +hmUi.company;
+  for (const m of p.months) {
+    for (let i = 0; i < m.tile.length; i++) {
+      if (comp >= 0 && m.company[i] !== comp) continue;
+      let v = tiles.get(m.tile[i]);
+      if (!v) tiles.set(m.tile[i], v = new Float64Array(12));
+      v[(m.kind[i] & 3) * 3 + ((m.kind[i] >> 2) & 3)] += m.count[i] / p.samples;
+    }
+  }
+  hmUi.cache = { key, tiles };
+  return hmUi.cache;
+}
+function hmValue(v) {
+  let s = 0;
+  for (let t = 0; t < 4; t++) {
+    if (hmUi.type !== 'all' && +hmUi.type !== t) continue;
+    for (let st = 0; st < 3; st++) if (hmUi.state === 'all' || +hmUi.state === st) s += v[t * 3 + st];
+  }
+  return s;
+}
+function nearestTown(x, y) {
+  let best = null, bd = Infinity;
+  for (const t of state.world ? state.world.towns : []) { const d = (t.x - x) ** 2 + (t.y - y) ** 2; if (d < bd) { bd = d; best = t; } }
+  if (!best) return '';
+  const d = Math.round(Math.sqrt(bd));
+  return d > 8 ? `${d} tiles from ${best.name}` : best.name;
+}
+function hmControls() {
+  const seg = (id, items, key) => {
+    $(id).innerHTML = items.map(([k, l]) => `<button data-k="${k}" aria-pressed="${hmUi[key] === k}">${l}</button>`).join('');
+    $(id).querySelectorAll('button').forEach(b => b.addEventListener('click', () => { hmUi[key] = b.dataset.k; heatmap(); }));
+  };
+  seg('hm-type', HM_TYPES, 'type');
+  seg('hm-state', HM_STATES, 'state');
+  const ids = new Set();
+  for (const m of state.heat) for (const t of m.totals) ids.add(t.company);
+  const opts = [['all', 'All companies'], ...[...ids].sort((a, b) => a - b).map(id => [String(id), companyName(id)])];
+  $('hm-company').innerHTML = opts.map(([v, l]) => `<option value="${v}"${v === hmUi.company ? ' selected' : ''}>${esc(l)}</option>`).join('');
+}
+function heatmap() {
+  const card = $('hm-card');
+  hmControls();
+  const p = hmPeriod();
+  const cv = $('hm-canvas');
+  if (!p) {
+    cv.height = 0; cv.style.height = '0';
+    $('hm-legend').innerHTML = '';
+    $('hm-month').textContent = '';
+    $('hm-slider').disabled = true;
+    $('hm-table').innerHTML = '<div class="empty">No heatmap yet: the server publishes one at each month start (<code>mqtt heatmap</code> sets how often it counts).</div>';
+    return;
+  }
+  const h = state.heat, last = h[hmUi.index];
+  $('hm-slider').disabled = hmUi.all || h.length < 2;
+  $('hm-slider').max = h.length - 1; $('hm-slider').value = hmUi.index;
+  $('hm-all').checked = hmUi.all;
+  $('hm-month').textContent = hmUi.all ? `${h[0].from_date} – ${h[h.length - 1].date}` : `${last.from_date} – ${last.date}`;
+  const agg = hmAggregate(p);
+  const dark = isDark(), ramp = dark ? HM_RAMP_DARK : HM_RAMP_LIGHT;
+  /* Redraw only when something it shows changed: live messages re-render the page several times a second. */
+  const drawKey = `${agg.key}|${hmUi.type}|${hmUi.state}|${dark}|${boxW(card)}|${!!state.world}|${window.devicePixelRatio}`;
+  if (hmUi.drawn === drawKey) return;
+  hmUi.drawn = drawKey;
+
+  /* Cells of b x b tiles keep big maps to about 1024 cells a side; a cell shows the vehicles on all its tiles. */
+  const sx = p.size_x, sy = p.size_y, b = Math.max(1, Math.ceil(Math.max(sx, sy) / 1024));
+  const cx = Math.ceil(sx / b), cy = Math.ceil(sy / b);
+  const cells = new Float64Array(cx * cy);
+  for (const [t, v] of agg.tiles) {
+    const val = hmValue(v);
+    if (val > 0) cells[Math.floor((t / sx) / b) * cx + Math.floor((t % sx) / b)] += val;
+  }
+  const sorted = Array.from(cells).filter(v => v > 0).sort((a, b) => a - b);
+  const hi = sorted.length ? sorted[Math.floor((sorted.length - 1) * 0.99)] : 1, lo = sorted.length ? Math.max(sorted[0], hi / 1000) : hi / 1000;
+  const scale = v => Math.log(v / lo) / Math.log(hi / lo || 10);
+
+  /* Background and heat at cell resolution, then drawn as the game draws the map: a diamond, north at the top. */
+  const ground = document.createElement('canvas'); ground.width = cx; ground.height = cy;
+  const gctx = ground.getContext('2d'), gimg = gctx.createImageData(cx, cy);
+  const heat = document.createElement('canvas'); heat.width = cx; heat.height = cy;
+  const hctx = heat.getContext('2d'), himg = hctx.createImageData(cx, cy);
+  const w = state.world && state.world.size_x === sx && state.world.size_y === sy ? state.world : null;
+  for (let y = 0; y < cy; y++) {
+    for (let x = 0; x < cx; x++) {
+      const i = y * cx + x, o = i * 4;
+      let g = dark ? 40 : 232;
+      if (w) { const gg = hmGround(w.cls[(y * b) * sx + x * b], dark); g = gg === null ? -1 : gg; }
+      if (g >= 0) { gimg.data[o] = gimg.data[o + 1] = gimg.data[o + 2] = g; gimg.data[o + 3] = 255; }
+      if (cells[i] > 0) {
+        const c = rampColor(ramp, scale(cells[i]));
+        himg.data[o] = c[0]; himg.data[o + 1] = c[1]; himg.data[o + 2] = c[2]; himg.data[o + 3] = 255;
+      }
+    }
+  }
+  gctx.putImageData(gimg, 0, 0); hctx.putImageData(himg, 0, 0);
+
+  const W = Math.max(260, boxW(card));
+  const k = Math.min(W / (cx + cy), 640 / ((cx + cy) / 2));
+  const H = Math.ceil((cx + cy) / 2 * k) + 2;
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const ctx = cv.getContext('2d');
+  const ox = (W - (cx + cy) * k) / 2 + cy * k;
+  /* Tile (x, y) to screen: X = ox + (x - y) * k, Y = 1 + (x + y) * k / 2. */
+  ctx.setTransform(k * dpr, k / 2 * dpr, -k * dpr, k / 2 * dpr, ox * dpr, dpr);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(ground, 0, 0);
+  /* A soft glow under the cells, so single busy tiles stay visible when a cell is under a pixel. */
+  ctx.save(); ctx.filter = `blur(${Math.max(1, 1.5 / k)}px)`; ctx.globalAlpha = 0.8; ctx.imageSmoothingEnabled = true; ctx.drawImage(heat, 0, 0); ctx.restore();
+  ctx.drawImage(heat, 0, 0);
+  hmUi.view = { ox, k, b, cx, cy, sx, sy, agg, p };
+
+  const stops = [0, 0.25, 0.5, 0.75, 1].map(t => `rgb(${rampColor(ramp, t).join(',')}) ${t * 100}%`).join(',');
+  const fmtV = v => v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v >= 0.01 ? v.toFixed(2) : v.toPrecision(1);
+  $('hm-legend').innerHTML = `<span>Vehicles on ${b > 1 ? `a ${b}×${b}-tile cell` : 'a tile'}, on average: ${fmtV(lo)}</span><span class="hmramp" style="background:linear-gradient(to right,${stops})"></span><span>${fmtV(hi)} or more</span>` +
+    `<span>${p.samples} counts (every ${p.months[0].interval} ticks)${w ? '' : ' · no map/tiles snapshot yet, so no background'}</span>`;
+
+  /* Busiest tiles for the filters. */
+  const rows = [];
+  for (const [t, v] of agg.tiles) { const val = hmValue(v); if (val > 0) rows.push([t, val, v]); }
+  rows.sort((a, b) => b[1] - a[1]);
+  const waitShare = v => {
+    let all = 0, wait = 0;
+    for (let ty = 0; ty < 4; ty++) {
+      if (hmUi.type !== 'all' && +hmUi.type !== ty) continue;
+      all += v[ty * 3] + v[ty * 3 + 1] + v[ty * 3 + 2]; wait += v[ty * 3 + 1];
+    }
+    return all ? wait / all : 0;
+  };
+  $('hm-table').innerHTML = rows.length ? '<table><thead><tr><th>Tile</th><th>Near</th><th>Vehicles, average</th><th>Waiting share</th><th>Mostly</th></tr></thead><tbody>' +
+    rows.slice(0, 10).map(([t, val, v]) => {
+      let top = 0;
+      for (let i = 1; i < 12; i++) if (v[i] > v[top]) top = i;
+      return `<tr><td>${t % sx}, ${Math.floor(t / sx)}</td><td>${esc(nearestTown(t % sx, Math.floor(t / sx)))}</td><td>${fmtV(val)}</td><td>${Math.round(100 * waitShare(v))}%</td><td>${HM_TYPE_NAMES[Math.floor(top / 3)]}, ${HM_STATE_NAMES[top % 3]}</td></tr>`;
+    }).join('') + '</tbody></table>' : '<div class="empty">No vehicles for these filters in this period.</div>';
+}
+function hmHover(ev) {
+  const v = hmUi.view;
+  if (!v) return;
+  const r = $('hm-canvas').getBoundingClientRect();
+  const X = (ev.clientX - r.left - v.ox) / v.k, Y = (ev.clientY - r.top - 1) / (v.k / 2);
+  const cx = Math.floor((X + Y) / 2), cy = Math.floor((Y - X) / 2);
+  if (cx < 0 || cy < 0 || cx >= v.cx || cy >= v.cy) { $('tip').style.display = 'none'; return; }
+  const sum = new Float64Array(12);
+  for (let y = cy * v.b; y < Math.min(v.sy, (cy + 1) * v.b); y++) {
+    for (let x = cx * v.b; x < Math.min(v.sx, (cx + 1) * v.b); x++) {
+      const a = v.agg.tiles.get(y * v.sx + x);
+      if (a) for (let i = 0; i < 12; i++) sum[i] += a[i];
+    }
+  }
+  const tx = cx * v.b, ty = cy * v.b;
+  const row = (n, val) => `<div class="r"><span class="n">${n}</span><span class="v">${val}</span></div>`;
+  let html = `<div class="t">${v.b > 1 ? `Tiles ${tx}–${tx + v.b - 1}, ${ty}–${ty + v.b - 1}` : `Tile ${tx}, ${ty}`}</div>`;
+  const town = nearestTown(tx, ty);
+  if (town) html += row('Near', esc(town));
+  let any = false;
+  for (let t = 0; t < 4; t++) {
+    const s = sum[t * 3] + sum[t * 3 + 1] + sum[t * 3 + 2];
+    if (s <= 0) continue;
+    any = true;
+    html += row(HM_TYPE_NAMES[t], `${s.toFixed(2)} · ${HM_STATE_NAMES.map((n, i) => `${Math.round(100 * sum[t * 3 + i] / s)}% ${n}`).join(', ')}`);
+  }
+  if (!any) html += row('Vehicles', 'none');
+  $('tip').innerHTML = html;
+  showTip(ev);
+}
+$('hm-canvas').addEventListener('mousemove', hmHover);
+$('hm-canvas').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
+$('hm-company').addEventListener('change', ev => { hmUi.company = ev.target.value; heatmap(); });
+$('hm-slider').addEventListener('input', ev => { hmUi.index = +ev.target.value; hmUi.follow = hmUi.index === state.heat.length - 1; heatmap(); });
+$('hm-all').addEventListener('change', ev => { hmUi.all = ev.target.checked; heatmap(); });
 
 /* ---------- Sloppanel banner (OpenTTD theme): pixel art on a small canvas, scaled up without smoothing ---------- */
 {

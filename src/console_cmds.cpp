@@ -1131,6 +1131,7 @@ static bool ConMqtt(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  'mqtt disconnect', 'mqtt status'.");
 		IConsolePrint(CC_HELP, "  'mqtt allow_console on|off': allow <prefix>/in/console to run console commands (off by default; anyone who can publish to the broker gets full server control).");
 		IConsolePrint(CC_HELP, "  'mqtt vehicle_events on|off': publish vehicle/arrive and vehicle/depart for every station stop (off by default; high volume).");
+		IConsolePrint(CC_HELP, "  'mqtt heatmap off|daily|<ticks>': how often vehicles are counted for <prefix>/out/vehicles/heatmap, published monthly (default daily).");
 		IConsolePrint(CC_HELP, "  'mqtt map': publish the whole map to <prefix>/out/map/tiles (also done on connect and yearly).");
 		IConsolePrint(CC_HELP, "  'mqtt publish <subtopic> <payload>': publish to <prefix>/out/<subtopic>.");
 		return true;
@@ -1172,6 +1173,29 @@ static bool ConMqtt(std::span<std::string_view> argv)
 		bool on = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
 		NetworkMqttSetVehicleEvents(on);
 		IConsolePrint(CC_INFO, "MQTT: vehicle arrive/depart events {}.", on ? "on" : "off");
+		return true;
+	}
+	if (sub == "heatmap") {
+		if (argv.size() < 3) {
+			const uint32_t interval = NetworkMqttHeatmapInterval();
+			IConsolePrint(CC_INFO, "MQTT: vehicle heatmap {}.", interval == 0 ? "off" : (interval == MQTT_HEATMAP_DAILY ? "sampled daily" : fmt::format("sampled every {} ticks", interval)));
+			return true;
+		}
+		uint32_t interval;
+		if (argv[2] == "off" || argv[2] == "0") {
+			interval = 0;
+		} else if (argv[2] == "daily" || argv[2] == "on") {
+			interval = MQTT_HEATMAP_DAILY;
+		} else {
+			auto t = ParseType<uint32_t>(argv[2]);
+			if (!t.has_value() || *t == 0 || *t == MQTT_HEATMAP_DAILY) {
+				IConsolePrint(CC_ERROR, "Invalid heatmap interval '{}': use off, daily or a number of ticks.", argv[2]);
+				return true;
+			}
+			interval = *t;
+		}
+		NetworkMqttSetHeatmapInterval(interval);
+		IConsolePrint(CC_INFO, "MQTT: vehicle heatmap {}; counting starts again.", interval == 0 ? "off" : (interval == MQTT_HEATMAP_DAILY ? "sampled daily" : fmt::format("sampled every {} ticks", interval)));
 		return true;
 	}
 	if (sub == "map") {

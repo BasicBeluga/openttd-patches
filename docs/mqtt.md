@@ -15,6 +15,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
     mqtt allow_console on|off                         # off by default
     mqtt vehicle_events on|off                        # off by default; high volume
     mqtt map                                          # publish the whole map (also on connect and yearly)
+    mqtt heatmap [off|daily|<ticks>]                  # how often vehicles are counted for vehicles/heatmap (default daily)
     mqtt publish <subtopic> <payload>
     mqtt disconnect
 
@@ -30,6 +31,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
 | `<prefix>/out/map/tiles` | out | retained; when the bridge connects, on `mqtt map` and at each year start: every tile's height and type, with towns, industries, companies and bridges (see below) |
 
+| `<prefix>/out/vehicles/heatmap` | out | at each month start: how often each tile had a vehicle on it since the last one, per company, vehicle type and moving, waiting or loading (see below). Off with `mqtt heatmap off` |
 | `<prefix>/out/industry/monthly` | out | at each month start: every industry with its production, transported share and deliveries in the last complete month, the stations serving it, per cargo the map totals, and per industry type the cargos it produces and accepts (see below) |
 | `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
 | `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
@@ -134,6 +136,43 @@ are built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
 ends with a current map. Large maps run slowly: 4096×4096 with three AIs reaches only a few
 game months in two minutes at full speed on four cores.
+
+## Vehicle heatmap: `vehicles/heatmap`
+
+Where vehicles spend their time. The bridge counts every front vehicle on its tile at a fixed
+interval (by default once a game day, scaled by JGRPP's day length factor; `mqtt heatmap <ticks>`
+counts every so many ticks instead), and publishes the counts at each month start, then starts
+again. Vehicles in a depot, stopped by their owner or crashed are not counted. Each count records
+the vehicle's state:
+
+- `loading`: loading or unloading at a station;
+- `waiting`: standing still anywhere else: at a red signal, waiting for a path reservation,
+  queuing for a road stop or a dock, broken down;
+- `moving`: everything else, including aircraft circling an airport.
+
+JSON with `date`, `tick`, `from_date` and `from_tick` (the first count of the period), `interval`
+(ticks between counts), `ticks_per_day`, `samples` (how many times vehicles were counted),
+`sample_us` (game thread time spent counting, in microseconds), `size_x`, `size_y`, `totals`
+(per company and vehicle type the sum of counts while `moving`, `waiting` and `loading`, and the
+number of `entries`) and the counts themselves: `entries` records, sorted by tile, in four
+columns: `tile` (uint32, tile index, x fastest), `company` (uint8), `kind` (uint8: vehicle type in
+bits 0–1, 0 train, 1 road, 2 ship, 3 aircraft; state in bits 2–3, 0 moving, 1 waiting, 2 loading)
+and `count` (uint32), little endian, one column after the other, in `data` as in `map/tiles`
+(`deflate+base64`, or `base64` without zlib). A count divided by `samples` is how many such
+vehicles stood on the tile on average. The first message after connecting covers only part of
+a month.
+
+Counting is cheap: about 0.1 µs per vehicle per count. In a test run with about 120 vehicles,
+counting daily took 0.5 ms of game thread time per month, and counting every 8 ticks (about 280
+times a month) 2 ms. A vehicle covers several tiles between daily counts, so a short heatmap of
+fast vehicles is grainy along lines; counting more often evens that out (in that run it filled
+about 20% more tiles a month) at a proportional cost. A month's message was 4 to 6 kB.
+
+The dashboard draws it over a grey minimap (from `map/tiles`), in the game's orientation, with
+filters for vehicle type, state and company, a slider over the months of a recording (or all
+months at once), a tooltip per tile, and a table of the busiest tiles. Maps over 1024 tiles a
+side are drawn in cells of several tiles. `analyze.py` prints per month the counting time and the
+average number of vehicles moving, waiting and loading, and the busiest tiles of the last month.
 
 ## Industries: `industry/monthly`
 
@@ -279,6 +318,7 @@ class MqttEcho extends GSController {
 Options for `run.sh`, as environment variables:
 
 - `VEHICLE_EVENTS=1`: turn on vehicle arrive/depart events.
+- `HEATMAP=<off|daily|ticks>`: how often vehicles are counted for `vehicles/heatmap` (default daily).
 - `SPEED=<percent>`: game speed, sent to the server's `game_speed` console command.
   `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
   so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
@@ -337,7 +377,7 @@ evenly spaced (rail two steps, bus one), lines sharing a link side by side, and 
 thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
 goes, as a matrix of planned monthly flow from each origin to each destination, or a
 geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
-charts of money, vehicles and last-quarter income per company over time; command counts
+a vehicle heatmap over the map (see above); charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
 The broker config allows anonymous access and is for local testing only.
