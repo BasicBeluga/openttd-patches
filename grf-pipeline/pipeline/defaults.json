@@ -1,0 +1,19 @@
+{
+	"_comment": "House style shared by every asset; an asset's own keys override these.",
+	"samples": 64,
+	"lighting": {
+		"_comment": "Measured from OpenGFX: lit from the right of the screen, slightly from the front; the screen-left (south-west) faces are in shade.",
+		"sun_azimuth": 25,
+		"sun_elevation": 40,
+		"sun_strength": 2.6,
+		"sun_softness_deg": 3,
+		"sky_strength": 0.28,
+		"sky_colour": [0.85, 0.9, 1.0]
+	},
+	"shading": {
+		"_comment": "How a surface's light level (rendered brightness / its colour) maps onto its ramp, dark end to light end.",
+		"shade_lo": 0.15,
+		"shade_hi": 1.25,
+		"outline_steps": 1
+	}
+}

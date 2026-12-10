@@ -1,0 +1,303 @@
+*** OpenTTD Crash Report ***
+
+Crash at: 2026-12-10 22:02:05 (UTC)
+In game date: 1950-01-09 (7, 0) (DL: 1)
+Calendar date: 1950-01-09 (7, 0)
+
+Crash reason:
+ Signal:  Aborted (6)
+          si_code: -6
+ Message: std::terminate called
+
+OpenTTD version:
+ Version:     20261210-vibrant-pascal-v7vbii-g57d4977c64 (0)
+ Release ver: 0.74.0
+ NewGRF ver:  21006d64
+ Bits:        64
+ Endian:      little
+ Dedicated:   no
+ Build date:  Dec 10 2026 21:50:34
+ Defines:     WITH_BITMATH_BUILTINS WITH_OVERFLOW_BUILTINS WITH_DL WITH_DL2 WITH_DEMANGLE WITH_SIGACTION WITH_SIGALTSTACK WITH_DBG_GDB WITH_PRCTL_PT WITH_UCONTEXT UNIX WITH_PNG WITH_ZLIB WITH_LIBLZMA WITH_LZO WITH_ZSTD WITH_CURL WITH_MOSQUITTO WITH_SDL2 WITH_FREETYPE WITH_FONTCONFIG WITH_HARFBUZZ WITH_ICU_I18N WITH_ICU_UC WITH_OPUSFILE WITH_SOXR WITH_OPENGL WITH_PERSONAL_DIR WITH_SSE WITH_ASSERT POINTER_IS_64BIT
+
+Stacktrace:
+ [00]     0x555700a08395 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd CrashLogUnix::LogStacktrace(format_target_ctrl&) const at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:588
+ [01]     0x555700a07b95 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd CrashLogUnix::TryCrashLogFaultSection(char*, char const*, char const*, void (*)(CrashLog*, format_target_ctrl&)) at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:780
+ [02]     0x555700c33533 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd CrashLog::FillCrashLog(char*, char const*, bool) at /home/user/openttd-patches/src/crashlog.cpp:606
+ [03]     0x555700c3537d /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd CrashLog::MakeCrashLog(char*, char const*) at /home/user/openttd-patches/src/crashlog.cpp:997
+ [04]     0x555700a06de1 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd HandleCrash(int, siginfo_t*, void*) at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:904
+ [05]     0x7f7908e45330 /lib/x86_64-linux-gnu/libc.so.6          __GI___sigaction at :?
+ [06]     0x7f7908e9ebec /lib/x86_64-linux-gnu/libc.so.6          __pthread_kill_implementation at ./nptl/./nptl/pthread_kill.c:43 (discriminator 1)
+ (inlined by) __pthread_kill_internal at ./nptl/./nptl/pthread_kill.c:78 (discriminator 1)
+ (inlined by) __GI___pthread_kill at ./nptl/./nptl/pthread_kill.c:89 (discriminator 1)
+ [07]     0x7f7908e4527e /lib/x86_64-linux-gnu/libc.so.6          __GI_raise at ./signal/../sysdeps/posix/raise.c:26 (discriminator 1)
+ [08]     0x7f7908e288ff /lib/x86_64-linux-gnu/libc.so.6          __GI_abort at ./stdlib/./stdlib/abort.c:79
+ [09]     0x55570066c0cd /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd DoOSAbort() at /home/user/openttd-patches/src/os/unix/unix.cpp:274
+ [10]     0x555700eb54a6 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd FatalErrorI(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&) at /home/user/openttd-patches/src/openttd.cpp:198
+ [11]     0x555700c35738 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd CrashLog::InitialiseExceptionTerminateHandler()::{lambda()#1}::_FUN() at /home/user/openttd-patches/src/crashlog.cpp:1213 (discriminator 2)
+ (inlined by) _FUN at /home/user/openttd-patches/src/crashlog.cpp:1214 (discriminator 2)
+ [12]     0x7f79092bb0da /lib/x86_64-linux-gnu/libstdc++.so.6     + 0xBB0DA
+ [13]     0x7f79092a5a55 /lib/x86_64-linux-gnu/libstdc++.so.6     std::unexpected() + 0x0
+ [14]     0x555700b5bb08 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd std::__terminate() at /usr/include/x86_64-linux-gnu/c++/13/bits/c++config.h:322
+ (inlined by) std::thread::~thread() at /usr/include/c++/13/bits/std_thread.h:173
+ (inlined by) VideoDriver::~VideoDriver() at /home/user/openttd-patches/src/video/video_driver.hpp:29
+ (inlined by) VideoDriver_SDL_Base::~VideoDriver_SDL_Base() at /home/user/openttd-patches/src/video/sdl2_v.h:19
+ (inlined by) VideoDriver_SDL_Default::~VideoDriver_SDL_Default() at /home/user/openttd-patches/src/video/sdl2_default_v.h:16
+ (inlined by) VideoDriver_SDL_Default::~VideoDriver_SDL_Default() at /home/user/openttd-patches/src/video/sdl2_default_v.h:16
+ [15]     0x55570084c2af /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd std::default_delete<Driver>::operator()(Driver*) const at /usr/include/c++/13/bits/unique_ptr.h:99 (discriminator 1)
+ (inlined by) std::unique_ptr<Driver, std::default_delete<Driver> >::~unique_ptr() at /usr/include/c++/13/bits/unique_ptr.h:404 (discriminator 1)
+ (inlined by) std::array<std::unique_ptr<Driver, std::default_delete<Driver> >, 3ul>::~array() at /usr/include/c++/13/array:94 (discriminator 1)
+ (inlined by) EnumClassIndexContainer<std::array<std::unique_ptr<Driver, std::default_delete<Driver> >, 3ul>, Driver::Type>::~EnumClassIndexContainer() at /home/user/openttd-patches/src/blitter/../video/../core/enum_type.hpp:400 (discriminator 1)
+ [16]     0x7f7908e47a76 /lib/x86_64-linux-gnu/libc.so.6          __run_exit_handlers at ./stdlib/./stdlib/exit.c:108
+ [17]     0x7f7908e47bbe /lib/x86_64-linux-gnu/libc.so.6          __GI_exit at ./stdlib/./stdlib/exit.c:138
+ [18]     0x7f7908590bd7 /lib/x86_64-linux-gnu/libX11.so.6        _XDefaultIOError + 0x67
+ [19]     0x7f790859390c /lib/x86_64-linux-gnu/libX11.so.6        _XIOError + 0x6C
+ [20]     0x7f7908597a7d /lib/x86_64-linux-gnu/libX11.so.6        _XEventsQueued + 0x8D
+ [21]     0x7f7908572ae2 /lib/x86_64-linux-gnu/libX11.so.6        XCheckIfEvent + 0x232
+ [22]     0x7f790a129efd /lib/x86_64-linux-gnu/libSDL2-2.0.so.0   + 0x10EEFD
+ [23]     0x7f790a071f9a /lib/x86_64-linux-gnu/libSDL2-2.0.so.0   + 0x56F9A
+ [24]     0x7f790a0723be /lib/x86_64-linux-gnu/libSDL2-2.0.so.0   + 0x573BE
+ [25]     0x555700b58f55 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd VideoDriver_SDL_Base::PollEvent() at /home/user/openttd-patches/src/video/sdl2_v.cpp:709
+ [26]     0x555700b5eb15 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd VideoDriver::Tick() at /home/user/openttd-patches/src/video/video_driver.cpp:170 (discriminator 2)
+ [27]     0x555700b58ace /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd VideoDriver_SDL_Base::LoopOnce() at /home/user/openttd-patches/src/video/sdl2_v.cpp:1048
+ (inlined by) VideoDriver_SDL_Base::LoopOnce() at /home/user/openttd-patches/src/video/sdl2_v.cpp:1021
+ (inlined by) VideoDriver_SDL_Base::MainLoop() at /home/user/openttd-patches/src/video/sdl2_v.cpp:1066
+ [28]     0x555700eba734 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd openttd_main(std::span<char* const, 18446744073709551615ul>) at /home/user/openttd-patches/src/openttd.cpp:1039 (discriminator 1)
+ [29]     0x7f7908e2a1ca /lib/x86_64-linux-gnu/libc.so.6          __libc_start_call_main at ./csu/../sysdeps/x86/libc-start.c:58
+ [30]     0x7f7908e2a28b /lib/x86_64-linux-gnu/libc.so.6          __libc_start_main_impl at ./csu/../csu/libc-start.c:360
+ [31]     0x5557007052b5 /home/user/openttd-patches/grf-pipeline/verify/../../build-gfx/openttd _start + 0x25
+
+GDB info:
+[New LWP 8714]
+[New LWP 8713]
+[New LWP 8712]
+[New LWP 8711]
+[New LWP 8710]
+[New LWP 8708]
+[New LWP 8707]
+[New LWP 8706]
+[New LWP 8705]
+[New LWP 8704]
+[New LWP 8703]
+[New LWP 8702]
+[New LWP 8701]
+[New LWP 8700]
+[New LWP 8699]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+0x00007f7908f108d3 in __GI___wait4 (pid=8845, stat_loc=0x7f790569989c, options=0, usage=0x0) at ../sysdeps/unix/sysv/linux/wait4.c:30
+
+Backtrace:
+#0  0x00007f7908f108d3 in __GI___wait4 (pid=8845, stat_loc=0x7f790569989c, options=0, usage=0x0) at ../sysdeps/unix/sysv/linux/wait4.c:30
+        sc_ret = -512
+        sc_cancel_oldtype = 0
+        sc_ret = <optimized out>
+#1  0x0000555700a08cf0 in ExecReadStdoutThroughFile () at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:241
+No locals.
+#2  CrashLogUnix::LogGdbInfo () at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:558
+No locals.
+#3  0x0000555700a07b95 in CrashLogUnix::TryCrashLogFaultSection () at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:780
+No locals.
+#4  0x0000555700c3355f in CrashLog::FillCrashLog () at /home/user/openttd-patches/src/crashlog.cpp:609
+No locals.
+#5  0x0000555700c3537d in CrashLog::MakeCrashLog () at /home/user/openttd-patches/src/crashlog.cpp:997
+No locals.
+#6  0x0000555700a06de1 in HandleCrash () at /home/user/openttd-patches/src/os/unix/crashlog_unix.cpp:904
+No locals.
+#7  <signal handler called>
+No locals.
+#8  __pthread_kill_implementation (no_tid=0, signo=6, threadid=<optimized out>) at ./nptl/pthread_kill.c:44
+        tid = <optimized out>
+        ret = 0
+        pd = <optimized out>
+        old_mask = {__val = {4}}
+        ret = <optimized out>
+        pd = <optimized out>
+        old_mask = <optimized out>
+        ret = <optimized out>
+        tid = <optimized out>
+        ret = <optimized out>
+        resultvar = <optimized out>
+        resultvar = <optimized out>
+        __arg3 = <optimized out>
+        __arg2 = <optimized out>
+        __arg1 = <optimized out>
+        _a3 = <optimized out>
+        _a2 = <optimized out>
+        _a1 = <optimized out>
+        __futex = <optimized out>
+        resultvar = <optimized out>
+        __arg3 = <optimized out>
+        __arg2 = <optimized out>
+        __arg1 = <optimized out>
+        _a3 = <optimized out>
+        _a2 = <optimized out>
+        _a1 = <optimized out>
+        __futex = <optimized out>
+        __private = <optimized out>
+        __oldval = <optimized out>
+#9  __pthread_kill_internal (signo=6, threadid=<optimized out>) at ./nptl/pthread_kill.c:78
+No locals.
+#10 __GI___pthread_kill (threadid=<optimized out>, signo=signo@entry=6) at ./nptl/pthread_kill.c:89
+No locals.
+#11 0x00007f7908e4527e in __GI_raise (sig=sig@entry=6) at ../sysdeps/posix/raise.c:26
+        ret = <optimized out>
+#12 0x00007f7908e288ff in __GI_abort () at ./stdlib/abort.c:79
+        save_stage = 1
+        act = {__sigaction_handler = {sa_handler = 0x20, sa_sigaction = 0x20}, sa_mask = {__val = {140157815689000, 0, 140157812595965, 140726245929520, 140157814508753, 140726245929456, 140157812627398, 140726245929376, 18446744073709551456, 4, 93832593937200, 140726245929440, 22, 93832170379321, 140726245929552, 140726245929440}}, sa_flags = 153860356, sa_restorer = 0x0}
+#13 0x000055570066c0cd in DoOSAbort () at /home/user/openttd-patches/src/os/unix/unix.cpp:274
+No locals.
+#14 0x0000555700eb54a6 in FatalErrorI () at /home/user/openttd-patches/src/openttd.cpp:198
+No locals.
+#15 0x0000555700c35738 in operator() () at /home/user/openttd-patches/src/crashlog.cpp:1213
+No locals.
+#16 _FUN () at /home/user/openttd-patches/src/crashlog.cpp:1214
+No locals.
+#17 0x00007f79092bb0da in ?? () from /lib/x86_64-linux-gnu/libstdc++.so.6
+No symbol table info available.
+#18 0x00007f79092a5a55 in std::terminate() () from /lib/x86_64-linux-gnu/libstdc++.so.6
+No symbol table info available.
+#19 0x0000555700b5bb08 in std::__terminate () at /usr/include/x86_64-linux-gnu/c++/13/bits/c++config.h:322
+No locals.
+#20 std::thread::~thread () at /usr/include/c++/13/bits/std_thread.h:173
+No locals.
+#21 VideoDriver::~VideoDriver () at /home/user/openttd-patches/src/video/video_driver.hpp:29
+No locals.
+#22 VideoDriver_SDL_Base::~VideoDriver_SDL_Base () at /home/user/openttd-patches/src/video/sdl2_v.h:19
+No locals.
+#23 VideoDriver_SDL_Default::~VideoDriver_SDL_Default () at /home/user/openttd-patches/src/video/sdl2_default_v.h:16
+No locals.
+#24 VideoDriver_SDL_Default::~VideoDriver_SDL_Default () at /home/user/openttd-patches/src/video/sdl2_default_v.h:16
+No locals.
+#25 0x000055570084c2af in std::default_delete<Driver>::operator() () at /usr/include/c++/13/bits/unique_ptr.h:99
+No locals.
+#26 std::unique_ptr<Driver, std::default_delete<Driver> >::~unique_ptr () at /usr/include/c++/13/bits/unique_ptr.h:404
+No locals.
+#27 std::array<std::unique_ptr<Driver, std::default_delete<Driver> >, 3ul>::~array () at /usr/include/c++/13/array:94
+No locals.
+#28 EnumClassIndexContainer<std::array<std::unique_ptr<Driver, std::default_delete<Driver> >, 3ul>, Driver::Type>::~EnumClassIndexContainer () at /home/user/openttd-patches/src/blitter/../core/enum_type.hpp:400
+No locals.
+#29 0x00007f7908e47a76 in __run_exit_handlers (status=1, listp=<optimized out>, run_list_atexit=run_list_atexit@entry=true, run_dtors=run_dtors@entry=true) at ./stdlib/exit.c:108
+        atfct = <optimized out>
+        onfct = <optimized out>
+        cxafct = <optimized out>
+        arg = <optimized out>
+        f = <optimized out>
+        new_exitfn_called = 4691
+        cur = 0x555717548330
+        restart = <optimized out>
+#30 0x00007f7908e47bbe in __GI_exit (status=<optimized out>) at ./stdlib/exit.c:138
+No locals.
+#31 0x00007f7908590bd7 in _XDefaultIOError () from /lib/x86_64-linux-gnu/libX11.so.6
+No symbol table info available.
+#32 0x00007f790859390c in _XIOError () from /lib/x86_64-linux-gnu/libX11.so.6
+No symbol table info available.
+#33 0x00007f7908597a7d in _XEventsQueued () from /lib/x86_64-linux-gnu/libX11.so.6
+No symbol table info available.
+#34 0x00007f7908572ae2 in XCheckIfEvent () from /lib/x86_64-linux-gnu/libX11.so.6
+No symbol table info available.
+#35 0x00007f790a129efd in ?? () from /lib/x86_64-linux-gnu/libSDL2-2.0.so.0
+No symbol table info available.
+#36 0x00007f790a071f9a in ?? () from /lib/x86_64-linux-gnu/libSDL2-2.0.so.0
+No symbol table info available.
+#37 0x00007f790a0723be in ?? () from /lib/x86_64-linux-gnu/libSDL2-2.0.so.0
+No symbol table info available.
+#38 0x0000555700b58f55 in VideoDriver_SDL_Base::PollEvent () at /home/user/openttd-patches/src/video/sdl2_v.cpp:709
+No locals.
+#39 0x0000555700b5eb15 in VideoDriver::Tick () at /home/user/openttd-patches/src/video/video_driver.cpp:170
+No locals.
+#40 0x0000555700b58ace in VideoDriver_SDL_Base::LoopOnce () at /home/user/openttd-patches/src/video/sdl2_v.cpp:1048
+No locals.
+#41 VideoDriver_SDL_Base::LoopOnce () at /home/user/openttd-patches/src/video/sdl2_v.cpp:1021
+No locals.
+#42 VideoDriver_SDL_Base::MainLoop () at /home/user/openttd-patches/src/video/sdl2_v.cpp:1066
+No locals.
+#43 0x0000555700eba734 in openttd_main () at /home/user/openttd-patches/src/openttd.cpp:1039
+No locals.
+#44 0x00007f7908e2a1ca in __libc_start_call_main (main=main@entry=0x5557006a80e0 <main()>, argc=argc@entry=18, argv=argv@entry=0x7ffd61e63e68) at ../sysdeps/nptl/libc_start_call_main.h:58
+        self = <optimized out>
+        result = <optimized out>
+        unwind_buf = {cancel_jmp_buf = {{jmp_buf = {140726245932648, 8135486283091950911, 18, 0, 93832172782456, 140157840293888, 8135486283106630975, 8210026534778453311}, mask_was_saved = 0}}, priv = {pad = {0x0, 0x0, 0x12, 0x0}, data = {prev = 0x0, cleanup = 0x0, canceltype = 18}}}
+        not_first_call = <optimized out>
+#45 0x00007f7908e2a28b in __libc_start_main_impl (main=0x5557006a80e0 <main()>, argc=18, argv=0x7ffd61e63e68, init=<optimized out>, fini=<optimized out>, rtld_fini=<optimized out>, stack_end=0x7ffd61e63e58) at ../csu/libc-start.c:360
+No locals.
+#46 0x00005557007052b5 in _start ()
+No symbol table info available.
+[Inferior 1 (process 8695) detached]
+
+Registers:
+ rax: 0x0000000000000000 rbx: 0x00000000000021F7 rcx: 0x00007F7908E9EBEC rdx: 0x0000000000000006
+ rsi: 0x00000000000021F7 rdi: 0x00000000000021F7 rbp: 0x00007FFD61E63110 rsp: 0x00007FFD61E630D0
+ r8:  0x000000000000001D r9:  0x000000000000006C r10: 0x0000000000000008 r11: 0x0000000000200246
+ r12: 0x0000000000000006 r13: 0x0000000000000000 r14: 0x0000000000000016 r15: 0x0000555717548330
+ rip: 0x00007F7908E9EBEC eflags: 0x00200246, err: 0x0
+
+Operating system:
+ Name:     Linux
+ Release:  6.18.44-fc-v1478
+ Version:  #1 SMP PREEMPT_DYNAMIC @0
+ Machine:  x86_64
+ Compiler: GCC 13.3.0 "13.3.0"
+
+Distro version:
+Distributor ID:	Ubuntu
+Description:	Ubuntu 24.04.5 LTS
+Release:	24.04
+Codename:	noble
+
+
+Something went seriously wrong when attempting to fill the 'config' section of the crash log: signal: Aborted (6).
+This is probably due to an invalid pointer or other corrupt data.
+
+Libraries:
+ FontConfig: 2.15.0
+ FreeType:   2.13.2
+ HarfBuzz:   8.3.0
+ ICU i18n:   74.2
+ LZMA:       5.4.5
+ ZSTD:       1.5.5
+ LZO:        2.10
+ PNG:        1.6.43
+ SDL2:       2.30.0 IME? IBUS?
+ Zlib:       1.3
+ Curl:       8.5.0
+ Curl SSL:   OpenSSL/3.0.13
+
+Non-default settings:
+  language: "english.lng"
+  resolution: 1280,800
+  last_newgrf_count: 1
+  difficulty.industry_density: 0
+  difficulty.terrain_type: 0
+  gui.autosave_interval: 0
+  linkgraph.recalc_interval: 16
+  linkgraph.recalc_time: 64
+  music.custom_1: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  music.custom_2: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  game_creation.generation_seed: 4
+  game_creation.generation_unique_id: 3995585375
+  game_creation.tree_placer: 0
+  game_creation.map_x: 7
+  game_creation.map_y: 7
+  construction.map_height_limit: 30
+
+Command Log:
+ Showing most recent 5 of 5 commands
+   0 | 1950-01-07, 53,   0 | -r--m----- | cc:   0, lc:   0 |  76 x  37 | cmd: 00D CmdBuildObjectArea                 | 12CC (76 x 37), 5, 0, false
+   1 | 1950-01-01,  4,   0 | -r-a------ | cc:  18, lc:   0 |  82 x  38 | cmd: 00B CmdBuildObject                     | 5, 3
+   2 | 1950-01-01,  3,   0 | -r-a------ | cc:  18, lc:   0 |  82 x  36 | cmd: 00B CmdBuildObject                     | 5, 2
+   3 | 1950-01-01,  2,   0 | -r-a------ | cc:  18, lc:   0 |  82 x  34 | cmd: 00B CmdBuildObject                     | 5, 1
+   4 | 1950-01-01,  1,   0 | -r-a------ | cc:  18, lc:   0 |  82 x  32 | cmd: 00B CmdBuildObject                     | 5, 0
+
+Special Events Log:
+ Showing most recent 0 of 0 events
+
+---- gamelog start ----
+Tick 0: new game started
+Revision text changed to 20261210-vibrant-pascal-v7vbii-g57d4977c64, savegame version 292, not modified, _openttd_newgrf_version = 0x21006d64
+New game mode: 1 landscape: 0
+Added NewGRF: GRF ID 42423D01, checksum BC660715732119B213D7DFAEDA4FA561, filename: pipeline.grf (md5sum matches)
+---- gamelog end ----
+
+Recent news messages (0 of 0):
+
+*** End of OpenTTD Crash Report ***
