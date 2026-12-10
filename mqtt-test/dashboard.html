@@ -235,6 +235,8 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 }
 .slop canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; }
 #slop-glow { filter: blur(9px) saturate(1.4); opacity: 0.8; }
+#slop-hdr, .slop.hdr #slop, .slop.hdr #slop-glow { display: none; }
+.slop.hdr #slop-hdr { display: block; }
 :root[data-theme="openttd"] header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 600px) { :root[data-theme="openttd"] .slop { margin: -14px -12px 12px; } }
 /* Wide screens: the controls sit in the banner, right of the art. */
@@ -252,7 +254,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 <body>
 <div class="viz-root">
   <div class="top">
-  <div class="slop" aria-hidden="true"><canvas id="slop-glow"></canvas><canvas id="slop"></canvas></div>
+  <div class="slop" aria-hidden="true"><canvas id="slop-glow"></canvas><canvas id="slop"></canvas><canvas id="slop-hdr"></canvas></div>
   <header>
     <h1>OpenTTD Sloppanel</h1>
     <span id="status" class="pill"><span class="dot"></span><span id="statustext">Not connected</span></span>
@@ -1535,8 +1537,115 @@ const C = {
   sH: '#eaffb0', sB: '#a6ff3a', sM: '#5fdc1e', sD: '#2f9e14', sO: '#0b3d0b', ink: '#041204', h1: '#1b5410', h2: '#12380a',
 };
 const hash = (x, y) => { const v = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453; return v - Math.floor(v); };
-const canvas = $('slop'), glow = $('slop-glow'), band = canvas.parentElement;
-const ctx = canvas.getContext('2d'), gctx = glow.getContext('2d');
+/* Wide gamut: on Display P3 screens the sludge is a greener green than sRGB can show; every other colour is
+   converted so it looks the same. */
+const P3_SLUDGE = { [C.sH]: [0.90, 1.00, 0.70], [C.sB]: [0.62, 1.00, 0.20], [C.sM]: [0.36, 0.92, 0.08], [C.sD]: [0.17, 0.66, 0.04] };
+/* How much each sludge colour glows: drives the HDR brightness and bloom. */
+const EMIT = { [C.sH]: 1, [C.sB]: 0.85, [C.sM]: 0.55, [C.sD]: 0.3 };
+const BG = '#0a1606';
+const hex3 = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+const lin = v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+const enc = v => v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
+const toP3 = rgb => { const [r, g, b] = rgb.map(lin); return [0.8225 * r + 0.1774 * g, 0.0332 * r + 0.9669 * g, 0.0171 * r + 0.0724 * g + 0.9108 * b].map(enc); };
+const useP3 = window.matchMedia('(color-gamut: p3)').matches;
+const palCache = new Map();
+function pal(c) {
+  let p = palCache.get(c);
+  if (!p) {
+    const v = P3_SLUDGE[c];
+    p = useP3 ? { css: v ? `color(display-p3 ${v.join(' ')})` : c, rgb: v || toP3(hex3(c)) } : { css: c, rgb: hex3(c) };
+    palCache.set(c, p);
+  }
+  return p;
+}
+const canvas = $('slop'), glow = $('slop-glow'), hdrCanvas = $('slop-hdr'), band = canvas.parentElement;
+const space = useP3 ? { colorSpace: 'display-p3' } : undefined;
+const ctx = canvas.getContext('2d', space), gctx = glow.getContext('2d', space);
+const glowFill = useP3 ? 'color(display-p3 0.55 1 0.15)' : '#8dff3a';
+/* HDR: on a high dynamic range screen the banner is drawn with WebGPU on an extended-range canvas, so glowing
+   sludge can be brighter than white, with a soft bloom worked out per pixel. ?hdr=1 forces it, ?hdr=0 turns it off. */
+const hdrQ = window.matchMedia('(dynamic-range: high)');
+const hdrParam = new URLSearchParams(location.search).get('hdr');
+const HDR_BOOST = 0.7, HDR_GLOW = 0.04;
+let gpu = null, gpuTried = false;
+const SHADER = `
+struct U { a: vec4f, bg: vec4f };
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> u: U;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[i], 0.0, 1.0);
+}
+fn emis(a: f32) -> f32 { return max(0.0, (a * 255.0 - 1.0) / 254.0); }
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let size = vec2i(i32(u.a.x), i32(u.a.y));
+  let fp = pos.xy / u.a.z;
+  let px = clamp(vec2i(floor(fp)), vec2i(0), size - 1);
+  let c = textureLoad(tex, px, 0);
+  var col = u.bg.rgb;
+  if (c.a > 0.0) { col = c.rgb * (1.0 + u.a.w * emis(c.a)); }
+  var g = vec3f(0.0);
+  for (var dy = -4; dy <= 4; dy++) {
+    for (var dx = -4; dx <= 4; dx++) {
+      let q = px + vec2i(dx, dy);
+      if (any(q < vec2i(0)) || any(q >= size)) { continue; }
+      let s = textureLoad(tex, q, 0);
+      let e = emis(s.a);
+      if (e > 0.0) { let d = fp - (vec2f(q) + 0.5); g += s.rgb * e * exp(-dot(d, d) / 6.0); }
+    }
+  }
+  return vec4f(col + g * u.bg.w, 1.0);
+}`;
+async function initHDR() {
+  const want = hdrParam === '1' || (hdrParam !== '0' && hdrQ.matches);
+  if (!want || !navigator.gpu || gpu) return;
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return;
+    const device = await adapter.requestDevice();
+    const context = hdrCanvas.getContext('webgpu');
+    context.configure({ device, format: 'rgba16float', colorSpace: useP3 ? 'display-p3' : 'srgb', toneMapping: { mode: 'extended' }, alphaMode: 'opaque' });
+    const module = device.createShaderModule({ code: SHADER });
+    const pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] }, primitive: { topology: 'triangle-list' } });
+    const ubuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    gpu = { device, context, pipeline, ubuf, tex: null, bind: null, data: null };
+    device.lost.then(() => { gpu = null; band.classList.remove('hdr'); slopUpdate(); });
+    band.classList.add('hdr');
+    slopUpdate();
+  } catch (e) { gpu = null; band.classList.remove('hdr'); console.warn('HDR banner unavailable, using the standard one:', e && e.message); }
+}
+hdrQ.addEventListener('change', () => {
+  if (hdrQ.matches) initHDR();
+  else if (gpu && hdrParam !== '1') { gpu.device.destroy(); }
+});
+function gpuLayout() {
+  const dpr = window.devicePixelRatio || 1;
+  hdrCanvas.width = Math.round(W * S * dpr); hdrCanvas.height = Math.round(H * S * dpr);
+  hdrCanvas.style.width = W * S + 'px'; hdrCanvas.style.height = H * S + 'px';
+  if (gpu.tex) gpu.tex.destroy();
+  gpu.tex = gpu.device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  gpu.bind = gpu.device.createBindGroup({ layout: gpu.pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: gpu.tex.createView() }, { binding: 1, resource: { buffer: gpu.ubuf } }] });
+  gpu.data = new Uint8Array(W * H * 4);
+  gpu.scale = hdrCanvas.width / W;
+}
+function gpuPaint(t) {
+  const d = gpu.data;
+  for (let i = 0; i < W * H; i++) {
+    const c = buf[i];
+    if (!c) { d[i * 4 + 3] = 0; continue; }
+    const rgb = pal(c).rgb;
+    d[i * 4] = Math.round(rgb[0] * 255); d[i * 4 + 1] = Math.round(rgb[1] * 255); d[i * 4 + 2] = Math.round(rgb[2] * 255);
+    d[i * 4 + 3] = 1 + Math.round(254 * (EMIT[c] || 0));
+  }
+  const q = gpu.device.queue;
+  q.writeTexture({ texture: gpu.tex }, d, { bytesPerRow: W * 4 }, [W, H]);
+  const bg = pal(BG).rgb;
+  q.writeBuffer(gpu.ubuf, 0, new Float32Array([W, H, gpu.scale, HDR_BOOST, bg[0], bg[1], bg[2], HDR_GLOW * (1 + 0.25 * Math.sin(t * 1.7))]));
+  const enc2 = gpu.device.createCommandEncoder();
+  const pass = enc2.beginRenderPass({ colorAttachments: [{ view: gpu.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
+  pass.setPipeline(gpu.pipeline); pass.setBindGroup(0, gpu.bind); pass.draw(3); pass.end();
+  q.submit([enc2.finish()]);
+}
 const still = window.matchMedia('(prefers-reduced-motion: reduce)');
 let W = 0, H = 40, S = 4, ox = 0, buf = null, mask = null, timer = null, tick = 0;
 
@@ -1548,6 +1657,7 @@ function layout() {
   ox = Math.max(2, Math.round(parseFloat(getComputedStyle(document.querySelector('.viz-root')).paddingLeft) / S));
   for (const c of [canvas, glow]) { c.width = W; c.height = H; c.style.width = W * S + 'px'; c.style.height = H * S + 'px'; }
   buf = new Array(W * H); mask = new Uint8Array(W * H);
+  if (gpu) gpuLayout();
   document.documentElement.style.setProperty('--slop-art', (ox + 125) * S + 'px');
 }
 const set = (x, y, c) => { if (x >= 0 && x < W && y >= 0 && y < H) buf[y * W + x] = c; };
@@ -1634,12 +1744,13 @@ function frame(t) {
   /* Behind the lettering, dark ink so the letters read. */
   const lettered = (x, y) => { for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const c = get(x + i, y + j); if (c && c !== C.ink && c !== C.h1 && c !== C.h2) return true; } return false; };
   for (const [x0, y0, x1, y1] of [tbox, sbox]) for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) if (!get(x, y) && lettered(x, y)) set(x, y, C.ink);
-  /* Paint. */
+  /* Paint: through WebGPU on HDR screens, else on the 2D canvases. */
+  if (gpu) { gpuPaint(t); return; }
   ctx.clearRect(0, 0, W, H); gctx.clearRect(0, 0, W, H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const c = buf[y * W + x];
-    if (c) { ctx.fillStyle = c; ctx.fillRect(x, y, 1, 1); }
-    if (mask[y * W + x]) { gctx.fillStyle = '#8dff3a'; gctx.fillRect(x, y, 1, 1); }
+    if (c) { ctx.fillStyle = pal(c).css; ctx.fillRect(x, y, 1, 1); }
+    if (mask[y * W + x]) { gctx.fillStyle = glowFill; gctx.fillRect(x, y, 1, 1); }
   }
   glow.style.opacity = (0.7 + 0.15 * Math.sin(t * 1.7)).toFixed(2);
 }
@@ -1647,6 +1758,7 @@ function slopUpdate() {
   const on = document.documentElement.dataset.theme === 'openttd';
   clearInterval(timer); timer = null;
   if (!on) return;
+  if (!gpuTried) { gpuTried = true; initHDR(); }
   layout(); frame(tick / 12);
   if (!still.matches) timer = setInterval(() => { if (!document.hidden) { tick++; frame(tick / 12); } }, 1000 / 12);
 }
