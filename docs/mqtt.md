@@ -81,7 +81,7 @@ splits from station to station until the next hop is the station itself gives th
 flow from each origin to each destination; the dashboard's flow matrix does this. With manual distribution there are no planned flows, and `waiting`
 per link is 0 because cargo is not assigned to a next hop.
 
-## World map: `map/tiles` and `world.html`
+## World map: `map/tiles` and the 3D world view
 
 A snapshot of the whole map, retained so a viewer that connects later gets it. JSON with:
 
@@ -112,14 +112,17 @@ Only reading the tiles runs on the game thread (about 0.3 s for 4096×4096); com
 sending run on a background thread (about 3.5 s more at that size), and `mqtt disconnect` waits
 for it. The server console reports both times and the size.
 
-`mqtt-test/world.html` draws it in 3D in the browser (WebGL2, no libraries): terrain with sea,
+The dashboard's 3D world view (`dashboard.html#world`; `mqtt-test/world.html` redirects there) draws it in 3D in the browser (WebGL2, no libraries): terrain with sea,
 rivers and canals, trees, houses (height from residents), industries, stations, depots, bridges,
 rail and road, with town and industry names. Drag to pan, right-drag or Shift-drag to rotate,
 scroll to zoom; on touch, one finger pans and two fingers pinch and rotate; WASD or arrows move,
 Q/E turn, R resets. A slider exaggerates height, and "Colour by owner" tints rail and stations by
-company. Hovering shows what a tile is, its owner and the nearest town. It reads a live broker
-like the dashboard (`world.html?url=ws://host:9001&connect=1`), or the last snapshot in a
-recorded `mqtt.log`. Up to 512×512 the whole map is built in full detail. A bigger map has a
+company. Hovering shows what a tile is, its owner and the nearest town. It shares the dashboard's
+connection (`dashboard.html?url=ws://host:9001&connect=1#world`), or draws the last snapshot in a
+recorded `mqtt.log`. A route from `fleet/monthly` can be drawn over the map (its stops in order, joined
+by straight lines, not along the track): pick it in the view's panel, press "Show on 3D map" in the
+route's details, or click a station on the map (again for the next route through it). The line
+highlighted in the routes or cargo views is drawn there too. Up to 512×512 the whole map is built in full detail. A bigger map has a
 coarse mesh of the whole map (cells of up to 8×8 tiles, coloured by the mean of their tiles, so
 towns, forest and water still show), and each 64×64-tile chunk near the camera is rebuilt with
 cells of 4, 2 or 1 tiles, chosen from its distance so a cell stays about 9 pixels on screen. The
@@ -132,7 +135,7 @@ are built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
 
 ### Detailed houses from OpenGFX
 
-With `mqtt-test/house_models.js` next to it, `world.html` draws each original house type as a
+With `mqtt-test/house_models.js` next to it, the 3D view draws each original house type as a
 textured 3D model made from its [OpenGFX](https://github.com/OpenTTD/OpenGFX) sprite (OpenGFX
 is GPL v2, like OpenTTD), in all four climates and with the four colour variants the game picks
 per tile. "Detailed houses (OpenGFX)" in the side panel switches back to plain blocks; without
@@ -399,7 +402,14 @@ loading a game resets it to 100.
 
 ## Dashboard
 
-`mqtt-test/dashboard.html` is a single-file dashboard, opened directly in a browser:
+`mqtt-test/dashboard.html` is a single-file dashboard, opened directly in a browser. A tab bar
+switches between its views, each with its own address so it can be bookmarked or shared, and the
+keys 1–6 do the same: Overview (`#overview`: summary tiles, charts and the best and worst routes),
+Routes (`#routes`, or `#routes/<route id>` for one route), Cargo (`#cargo`), Companies
+(`#companies`), Events (`#events`) and 3D world (`#world`). One connection or replayed log feeds
+them all. The views link to each other: summary tiles and overview routes open their view, a route
+can be shown on the 3D map, a station clicked in 3D selects its route, and commands in the event
+feed (⌖) fly the 3D view to the tile they were built on.
 
 - **Live**: connects to the broker over MQTT-over-WebSockets (`mqtt-test/mosquitto.conf`
   listens on port 9001, which `run.sh` uses when it starts the broker). Enter the URL and
