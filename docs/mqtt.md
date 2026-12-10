@@ -278,6 +278,11 @@ class MqttEcho extends GSController {
   piles up. Industries it delivers to become its preferred pickups once they produce (a chain step);
   for raw cargo it prefers cargos that feed a chain (taken from the industry types) and destinations
   that produce something industries accept. At most 6 links start from raw producers; up to 14 in all.
+  A chain step whose cargo nothing accepts within 70 tiles may go up to 160 tiles: in FIRS a chain's next
+  industry is often far away (a 512x512 Steeltown map has one blast furnace). On that map
+  (`CFG=steeltown.cfg MAP_BITS=9 FREIGHT_AI=2`) the two companies run coal to a coke oven, coke to the blast
+  furnace, pig iron to a basic oxygen furnace and its billets and slab to the mills, and scrap to an electric
+  arc furnace; on the 256x256 map the steel industries are mostly out of reach of each other.
   Default road vehicles can be refitted to NewGRF cargos of their cargo class (bulk, liquid, piece goods),
   so it needs no vehicle set; at start it logs the freight cargos and marks those with no truck.
 - `ai/SharingTestAI`: an original test AI for infrastructure sharing. It builds no stations: in up to
@@ -286,10 +291,10 @@ class MqttEcho extends GSController {
 - `game/MqttEcho`: the echo GameScript above.
 - `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
 - `steeltown.cfg`: the same map settings with FIRS Industries 5 in its Steeltown economy
-  (`CFG=steeltown.cfg`). It needs FIRS 5 in `mqtt-test/newgrf/` (not in the repository): the `.tar`
-  the game's online content window saves under `content_download/newgrf/` in the user data folder,
-  or the bare `firs.grf`. It is matched by its GRF id (`F1250009`), whatever the file is called.
-  `run.sh` stops if the folder is empty.
+  (`CFG=steeltown.cfg`). FIRS 5.2.0, built from its source, is in `mqtt-test/newgrf/firs.grf`
+  (GPL v2; where it comes from and how to rebuild it is in `mqtt-test/newgrf/README.md`). It is matched by
+  its GRF id (`F1250009`), so FIRS 5 from BaNaNaS placed there under another name works too. All Steeltown
+  freight cargos can be carried by the default trucks.
 - `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
   the bridge, starts the AIs, records all MQTT traffic to `mqtt-test/out/mqtt.log`,
   saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`: messages,
