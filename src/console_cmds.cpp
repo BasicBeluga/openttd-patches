@@ -1131,6 +1131,7 @@ static bool ConMqtt(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  'mqtt disconnect', 'mqtt status'.");
 		IConsolePrint(CC_HELP, "  'mqtt allow_console on|off': allow <prefix>/in/console to run console commands (off by default; anyone who can publish to the broker gets full server control).");
 		IConsolePrint(CC_HELP, "  'mqtt vehicle_events on|off': publish vehicle/arrive and vehicle/depart for every station stop (off by default; high volume).");
+		IConsolePrint(CC_HELP, "  'mqtt map': publish the whole map to <prefix>/out/map/tiles (also done on connect and yearly).");
 		IConsolePrint(CC_HELP, "  'mqtt publish <subtopic> <payload>': publish to <prefix>/out/<subtopic>.");
 		return true;
 	}
@@ -1171,6 +1172,14 @@ static bool ConMqtt(std::span<std::string_view> argv)
 		bool on = argv[2] == "on" || argv[2] == "1" || argv[2] == "true";
 		NetworkMqttSetVehicleEvents(on);
 		IConsolePrint(CC_INFO, "MQTT: vehicle arrive/depart events {}.", on ? "on" : "off");
+		return true;
+	}
+	if (sub == "map") {
+		if (!NetworkMqttIsActive()) {
+			IConsolePrint(CC_ERROR, "MQTT: not connected.");
+			return true;
+		}
+		NetworkMqttPublishMap();
 		return true;
 	}
 	if (sub == "publish") {
