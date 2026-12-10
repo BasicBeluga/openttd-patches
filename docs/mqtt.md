@@ -27,6 +27,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
 | `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
 | `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
+| `<prefix>/out/industry/monthly` | out | at each month start: every industry with its production, transported share and deliveries in the last complete month, the stations serving it, per cargo the map totals, and per industry type the cargos it produces and accepts (see below) |
 | `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
 | `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
 | `<prefix>/out/chat` | out | chat messages |
@@ -76,6 +77,27 @@ link graph overlay. Cargo does not record its final destination, but following t
 splits from station to station until the next hop is the station itself gives the planned
 flow from each origin to each destination; the dashboard's flow matrix does this. With manual distribution there are no planned flows, and `waiting`
 per link is 0 because cargo is not assigned to a next hop.
+
+## Industries: `industry/monthly`
+
+Read from the industries themselves, so it works the same with the default industries and with
+industry sets such as FIRS. Figures are for the last complete month, as in the industry window.
+
+- `types`: per industry type on the map its `name`, `count` and the cargo labels it `produces`
+  and `accepts`. Production chains can be read from these: a type that accepts what another produces
+  is its next step.
+- `cargos`: per cargo label the map's total `produced`, `transported` (picked up by any company) and
+  `delivered` (accepted by industries; deliveries to towns are not included), how many industries
+  produce it (`producers`, `producers_served`: with some transported) and accept it (`acceptors`,
+  `acceptors_supplied`: with some delivered).
+- `industries`: per industry its id, `type`, `name`, map position, `town`, production level
+  (`prod_level`), per produced cargo `production`, `transported`, `waiting` (not yet moved to a
+  station) and `rate`, per accepted cargo `delivered`, `waiting` (stockpiled, for industries that keep
+  stock) and `last_accepted` (economy date), and `served_by`: stations that have a rating for one of its
+  produced cargos.
+
+A chain step is in use when an industry is supplied and its own output is carried on; `analyze.py`
+lists these.
 
 ## Line-guide diagrams: `lines_export.py`
 
@@ -170,11 +192,30 @@ class MqttEcho extends GSController {
   stop joined to the station. Track follows its own A* path search (orthogonal steps, no
   bridges or tunnels, level crossings over straight roads; a tile that fails to build is
   avoided and the path searched again). It replaces feeder buses lost at level crossings.
+- `ai/FreightTestAI`: an original test AI for freight and production chains, using only the script
+  API's view of industries, so it works with any industry set. For each freight cargo it pairs an
+  industry that produces it with one 20 to 70 tiles away that accepts it, puts a truck stop at both,
+  joins them with its own road (A* over tiles, existing roads preferred, a tile that fails to build is
+  avoided and the path searched again) and runs trucks refitted to the cargo, adding trucks while cargo
+  piles up. Industries it delivers to become its preferred pickups once they produce (a chain step);
+  for raw cargo it prefers cargos that feed a chain (taken from the industry types) and destinations
+  that produce something industries accept. At most 6 links start from raw producers; up to 14 in all.
+  Default road vehicles can be refitted to NewGRF cargos of their cargo class (bulk, liquid, piece goods),
+  so it needs no vehicle set; at start it logs the freight cargos and marks those with no truck.
 - `game/MqttEcho`: the echo GameScript above.
 - `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
+- `steeltown.cfg`: the same map settings with FIRS Industries 5 in its Steeltown economy
+  (`CFG=steeltown.cfg`). It needs FIRS 5 in `mqtt-test/newgrf/` (not in the repository): the `.tar`
+  the game's online content window saves under `content_download/newgrf/` in the user data folder,
+  or the bare `firs.grf`. It is matched by its GRF id (`F1250009`), whatever the file is called.
+  `run.sh` stops if the folder is empty.
 - `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
   the bridge, starts the AIs, records all MQTT traffic to `mqtt-test/out/mqtt.log`,
-  saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`).
+  saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`: messages,
+  commands, monthly company figures and, from `industry/monthly`, cargo totals and the chain steps
+  in use). It sends console commands one at a time: the dedicated server polls stdin for readiness
+  but reads it through a buffered stream, so a line written together with the one before it used to
+  wait for the next input (`game_speed` only took effect when the run ended).
 - `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
   Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
 
@@ -197,6 +238,10 @@ Options for `run.sh`, as environment variables:
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
   The AIs are started while the game is paused so these settings are in place before they
   build anything.
+- `FREIGHT_AI=<n>`: add n FreightTestAI companies after the others.
+- `CARGODIST_FREIGHT=<manual|asymmetric|symmetric>`: distribution type for all other cargos
+  (`linkgraph.distribution_default`); left as configured (manual) when unset.
+- `CFG=<file>`: another config next to `test.cfg`, e.g. `CFG=steeltown.cfg`.
 - `OTTD_ARGS`: extra arguments for openttd, e.g. `OTTD_ARGS="-d script=4"` to see AI logs.
 
 ## Fast-forward: `game_speed`
@@ -239,9 +284,9 @@ charts of money, vehicles and last-quarter income per company over time; command
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
 The broker config allows anonymous access and is for local testing only.
-AIs from BaNaNaS can be used too (`start_ai <name>`), but downloading them needs the content
-service on TCP port 3978, which the cloud environment's HTTPS-only proxy cannot carry. The
-BaNaNaS API (`bananas-api.openttd.org`) is reachable for package details, but the download
-mirror only accepts the content ids that the TCP service hands out. On a machine with normal
-internet access, download an AI in the game's online content window, or copy it into
-`mqtt-test/ai/`, where `run.sh` finds it.
+AIs and NewGRFs from BaNaNaS can be used too (`start_ai <name>`, `mqtt-test/newgrf/`), but
+downloading them needs the content service on TCP port 3978, which the cloud environment's
+HTTPS-only proxy cannot carry, even with `content.openttd.org` allowed. The BaNaNaS API
+(`bananas-api.openttd.org`) is reachable for package details, but the download mirror only accepts
+the content ids that the TCP service hands out. On a machine with normal internet access, download
+in the game's online content window and copy the file into `mqtt-test/ai/` or `mqtt-test/newgrf/`.
