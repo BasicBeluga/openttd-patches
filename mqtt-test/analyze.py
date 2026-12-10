@@ -1,11 +1,12 @@
 """Summarise an mqtt.log written by 'mosquitto_sub -v' during run.sh."""
-import collections, json, sys
+import base64, collections, json, struct, sys, zlib
 
 topics = collections.Counter()
 cmds = collections.Counter()
 cmds_by_company = collections.Counter()
 monthly = []
 industry = []
+heatmaps = []
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     topic, _, payload = line.rstrip("\n").partition(" ")
     topics[topic] += 1
@@ -17,6 +18,8 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
         monthly.append(json.loads(payload))
     elif topic.endswith("/out/industry/monthly"):
         industry.append(payload)
+    elif topic.endswith("/out/vehicles/heatmap"):
+        heatmaps.append(payload)
 
 print("Messages per topic:")
 for t, n in topics.most_common():
@@ -56,3 +59,36 @@ if industry:
         print(f"  {n:3d}x  {s_}")
     if not steps:
         print("  none")
+
+
+def decode_heatmap(h):
+    """Entries of a vehicles/heatmap message: (tile, company, type, state, count)."""
+    raw = base64.b64decode(h["data"])
+    if h["encoding"] == "deflate+base64" and raw:
+        raw = zlib.decompress(raw)
+    n = h["entries"]
+    tiles = struct.unpack_from(f"<{n}I", raw, 0)
+    companies = raw[n * 4:n * 5]
+    kinds = raw[n * 5:n * 6]
+    counts = struct.unpack_from(f"<{n}I", raw, n * 6)
+    return [(tiles[i], companies[i], kinds[i] & 3, (kinds[i] >> 2) & 3, counts[i]) for i in range(n)]
+
+
+if heatmaps:
+    print(f"\nVehicle heatmaps: {len(heatmaps)} months")
+    print("  period                     counts  ms counting  tiles  vehicles: moving waiting loading")
+    for payload in heatmaps:
+        h = json.loads(payload)
+        st = [sum(t[k] for t in h["totals"]) / h["samples"] for k in ("moving", "waiting", "loading")]
+        print(f"  {h['from_date']} - {h['date']}  {h['samples']:>6}  {h['sample_us'] / 1000:>11.1f}  {h['entries']:>5}"
+              f"            {st[0]:>6.1f} {st[1]:>7.1f} {st[2]:>7.1f}")
+    h = json.loads(heatmaps[-1])
+    per_tile = collections.Counter()
+    waiting = collections.Counter()
+    for tile, _company, _type, state, count in decode_heatmap(h):
+        per_tile[tile] += count
+        if state == 1:
+            waiting[tile] += count
+    print(f"  busiest tiles, {h['from_date']} - {h['date']} (vehicles on average, share waiting):")
+    for tile, count in per_tile.most_common(5):
+        print(f"    {tile % h['size_x']:>4},{tile // h['size_x']:<4}  {count / h['samples']:5.2f}  {100 * waiting[tile] / count:3.0f}% waiting")

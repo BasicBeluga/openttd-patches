@@ -21,6 +21,7 @@
  *   <prefix>/in/gamescript   JSON delivered to the GameScript as an admin port event (GSEventAdminPort)
  *   <prefix>/in/console      console command executed on the server (only when explicitly allowed)
  *   <prefix>/out/vehicle/... arrive/depart events (only when enabled: high volume)
+ *   <prefix>/out/vehicles/heatmap  monthly per-tile vehicle presence counts
  */
 
 bool NetworkMqttIsAvailable();
@@ -46,5 +47,10 @@ void NetworkMqttPublishIndustries();
 void NetworkMqttPublishMap();
 void NetworkMqttWaitForMap();
 void NetworkMqttMapReport();
+static constexpr uint32_t MQTT_HEATMAP_DAILY = UINT32_MAX; ///< Heatmap interval meaning one sample per game day.
+void NetworkMqttTick();
+void NetworkMqttPublishHeatmap();
+void NetworkMqttSetHeatmapInterval(uint32_t ticks);
+uint32_t NetworkMqttHeatmapInterval();
 
 #endif /* NETWORK_MQTT_H */

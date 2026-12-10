@@ -3,6 +3,7 @@
 # Usage: mqtt-test/run.sh [duration seconds, default 360] [number of AIs, default 3] [seed, default 12345]
 # Set SPEED=<percent> to fast-forward (0 = as fast as possible, default 100).
 # Set VEHICLE_EVENTS=1 to publish vehicle arrive/depart events (high volume).
+# Set HEATMAP=<off|daily|ticks> for how often vehicles are counted for vehicles/heatmap (default daily).
 # Set TIMETABLE=1 to give the AI companies JGRPP automatic timetables and auto-separation;
 #   company 3 (if present) uses scheduled dispatch instead (DISPATCH_DAYS=<period>, default 30).
 # Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
@@ -64,6 +65,7 @@ for ((w = 0; w < ${GEN_WAIT:-8}; w++)); do sleep 1; done
 cmd "mqtt connect 127.0.0.1 1883 openttd"
 sleep 2
 [ "${VEHICLE_EVENTS:-0}" = "1" ] && cmd "mqtt vehicle_events on"
+[ -n "$HEATMAP" ] && cmd "mqtt heatmap $HEATMAP"
 # Start the AIs while paused, so company settings are in place before they build anything.
 [ "$TOTAL_AI" -gt 0 ] && cmd "pause" && sleep 1
 case "${CARGODIST:-symmetric}" in manual) DIST=0;; asymmetric) DIST=1;; symmetric) DIST=2;; *) DIST="$CARGODIST";; esac

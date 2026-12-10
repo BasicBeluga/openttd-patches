@@ -15,6 +15,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
     mqtt allow_console on|off                         # off by default
     mqtt vehicle_events on|off                        # off by default; high volume
     mqtt map                                          # publish the whole map (also on connect and yearly)
+    mqtt heatmap [off|daily|<ticks>]                  # how often vehicles are counted for vehicles/heatmap (default daily)
     mqtt publish <subtopic> <payload>
     mqtt disconnect
 
@@ -30,6 +31,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
 | `<prefix>/out/map/tiles` | out | retained; when the bridge connects, on `mqtt map` and at each year start: every tile's height and type, with towns, industries, companies and bridges (see below) |
 
+| `<prefix>/out/vehicles/heatmap` | out | at each month start: how often each tile had a vehicle on it since the last one, per company, vehicle type and moving, waiting or loading (see below). Off with `mqtt heatmap off` |
 | `<prefix>/out/industry/monthly` | out | at each month start: every industry with its production, transported share and deliveries in the last complete month, the stations serving it, per cargo the map totals, and per industry type the cargos it produces and accepts (see below) |
 | `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
 | `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
@@ -178,6 +180,54 @@ as parks, the stadium and some houses with two small buildings on a tile, fit le
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
 ends with a current map. Large maps run slowly: 4096×4096 with three AIs reaches only a few
 game months in two minutes at full speed on four cores.
+
+## Vehicle heatmap: `vehicles/heatmap`
+
+Where vehicles spend their time. The bridge counts every front vehicle on its tile at a fixed
+interval (by default once a game day, scaled by JGRPP's day length factor; `mqtt heatmap <ticks>`
+counts every so many ticks instead), and publishes the counts at each month start, then starts
+again. Vehicles in a depot, stopped by their owner or crashed are not counted. Each count records
+the vehicle's state:
+
+- `loading`: loading or unloading at a station;
+- `waiting`: standing still anywhere else: at a red signal, waiting for a path reservation,
+  queuing for a road stop or a dock, broken down;
+- `moving`: everything else, including aircraft circling an airport.
+
+JSON with `date`, `tick`, `from_date` and `from_tick` (the first count of the period), `interval`
+(ticks between counts), `ticks_per_day`, `samples` (how many times vehicles were counted),
+`sample_us` (game thread time spent counting, in microseconds), `size_x`, `size_y`, `totals`
+(per company and vehicle type the sum of counts while `moving`, `waiting` and `loading`, and the
+number of `entries`) and the counts themselves: `entries` records, sorted by tile, in four
+columns: `tile` (uint32, tile index, x fastest), `company` (uint8), `kind` (uint8: vehicle type in
+bits 0–1, 0 train, 1 road, 2 ship, 3 aircraft; state in bits 2–3, 0 moving, 1 waiting, 2 loading)
+and `count` (uint32), little endian, one column after the other, in `data` as in `map/tiles`
+(`deflate+base64`, or `base64` without zlib). A count divided by `samples` is how many such
+vehicles stood on the tile on average. The first message after connecting covers only part of
+a month.
+
+Counting is cheap: about 0.1 µs per vehicle per count. In a test run with about 120 vehicles,
+counting daily took 0.5 ms of game thread time per month, and counting every 8 ticks (about 280
+times a month) 2 ms. A vehicle covers several tiles between daily counts, so a short heatmap of
+fast vehicles is grainy along lines; counting more often evens that out (in that run it filled
+about 20% more tiles a month) at a proportional cost. A month's message was 4 to 6 kB.
+
+The dashboard's Heatmap view (`dashboard.html#heatmap`) draws it over a grey minimap (from `map/tiles`), in the game's orientation, with
+filters for vehicle type, state and company, a slider over the months of a recording (or all
+months at once), a tooltip per tile, and a table of the busiest tiles. Maps over 1024 tiles a
+side are drawn in cells of several tiles. `analyze.py` prints per month the counting time and the
+average number of vehicles moving, waiting and loading, and the busiest tiles of the last month.
+
+The 3D world view (`#world`) shows the same data on the 3D map ("Vehicle heatmap" in its side panel): the map is
+greyed and darkened, and each tile with vehicles is coloured by how many stood there, with the same
+filters, month slider and scale. It is drawn by the shader from one texture of a texel per tile
+(maps over 4096 tiles a side get a texel per block of tiles), so it covers every level of detail
+without rebuilding meshes. The texture's smaller mip levels keep the busiest texel of each block
+instead of the average, so a busy road stays visible from far away. Hovering a tile adds how many
+vehicles stood there and how much of that time they were moving, waiting or loading. It reads
+`vehicles/heatmap` live or every month in a recorded log, and starts with the overlay on once there
+is data (`dashboard.html?heat=0#world` starts with it off). Both views share one decoded copy of
+the heatmaps and of the map.
 
 ## Industries: `industry/monthly`
 
@@ -361,6 +411,7 @@ class MqttEcho extends GSController {
 Options for `run.sh`, as environment variables:
 
 - `VEHICLE_EVENTS=1`: turn on vehicle arrive/depart events.
+- `HEATMAP=<off|daily|ticks>`: how often vehicles are counted for `vehicles/heatmap` (default daily).
 - `SPEED=<percent>`: game speed, sent to the server's `game_speed` console command.
   `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
   so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
@@ -404,9 +455,9 @@ loading a game resets it to 100.
 
 `mqtt-test/dashboard.html` is a single-file dashboard, opened directly in a browser. A tab bar
 switches between its views, each with its own address so it can be bookmarked or shared, and the
-keys 1–6 do the same: Overview (`#overview`: summary tiles, charts and the best and worst routes),
+keys 1–7 do the same: Overview (`#overview`: summary tiles, charts and the best and worst routes),
 Routes (`#routes`, or `#routes/<route id>` for one route), Cargo (`#cargo`), Companies
-(`#companies`), Events (`#events`) and 3D world (`#world`). One connection or replayed log feeds
+(`#companies`), Events (`#events`), Heatmap (`#heatmap`) and 3D world (`#world`). One connection or replayed log feeds
 them all. The views link to each other: summary tiles and overview routes open their view, a route
 can be shown on the 3D map, a station clicked in 3D selects its route, and commands in the event
 feed (⌖) fly the 3D view to the tile they were built on.

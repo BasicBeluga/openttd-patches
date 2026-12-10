@@ -127,6 +127,7 @@ bool NetworkMqttConnect(std::string_view host, uint16_t port, std::string_view p
 		return false;
 	}
 
+	NetworkMqttSetHeatmapInterval(NetworkMqttHeatmapInterval()); // count the heatmap from now on
 	IConsolePrint(CC_INFO, "MQTT: connecting to {}:{} with topic prefix '{}'.", _mqtt_host, port, _mqtt_prefix);
 	return true;
 }
@@ -174,6 +175,8 @@ void NetworkMqttPrintStatus()
 	IConsolePrint(CC_INFO, "MQTT: broker {}:{}, prefix '{}', {}, inbound console commands {}, vehicle events {}, {} inbound messages dropped.",
 			_mqtt_host, _mqtt_port, _mqtt_prefix, _mqtt_connected ? "connected" : "not connected",
 			_mqtt_allow_console ? "ALLOWED" : "disabled", _mqtt_vehicle_events ? "on" : "off", _mqtt_dropped.load());
+	const uint32_t heatmap = NetworkMqttHeatmapInterval();
+	IConsolePrint(CC_INFO, "MQTT: vehicle heatmap {}.", heatmap == 0 ? "off" : (heatmap == MQTT_HEATMAP_DAILY ? "sampled daily" : fmt::format("sampled every {} ticks", heatmap)));
 }
 
 void NetworkMqttPublish(std::string_view subtopic, std::string_view payload, bool retain)
