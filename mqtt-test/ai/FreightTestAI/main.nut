@@ -376,6 +376,10 @@ function FreightTestAI::BuildLink(src, dst, cargo, engine, depth)
 	}
 	if (first == null) return false;
 	this.links.append(link);
+	this.NameStop(a.tile, this.IName(src));
+	this.NameStop(b.tile, this.IName(dst));
+	this.NameLine(first, AICargo.GetName(cargo) + " " + this.Short(AITown.GetName(AITile.GetClosestTown(src_loc)), 14) +
+			" to " + this.Short(this.IName(dst), 26));
 	if (!(dst in this.depth) || this.depth[dst] < depth) this.depth[dst] <- depth;
 	AILog.Info(name + ": open, chain step " + depth + ", road " + path.len() + " tiles, truck " + AIEngine.GetName(engine));
 	return true;
@@ -414,6 +418,102 @@ function FreightTestAI::ReportChains()
 	local lines = [];
 	foreach (link in this.links) lines.append(this.Label(link.cargo) + "@" + link.depth);
 	AILog.Info("Links: " + lines.len() + " [" + this.Join(lines) + "]");
+}
+
+/* ---------- line names ---------- */
+
+/* A town or industry name cut to at most n bytes, ending in "." when cut, never inside a UTF-8 character. */
+function FreightTestAI::Short(s, n)
+{
+	if (s.len() <= n) return s;
+	local cut = n - 1;
+	while (cut > 0 && (s[cut] & 0xC0) == 0x80) cut--;
+	return s.slice(0, cut) + ".";
+}
+
+/* "A-B" for two places, or just "A" when both are the same; each name kept short enough for a line name. */
+function FreightTestAI::Between(a, b)
+{
+	return a == b ? this.Short(a, 24) : this.Short(a, 16) + "-" + this.Short(b, 16);
+}
+
+/*
+ * Put a line's vehicle in a new group named after the line, so the game's group list and the MQTT
+ * dashboard show the line by name instead of by its stops. Names are kept unique within the company:
+ * a second "Foo Circular" becomes "Foo Circular 2". Vehicles added to the line later join the group
+ * in KeepLinesGrouped.
+ */
+function FreightTestAI::NameLine(vehicle, name)
+{
+	local g = AIGroup.CreateGroup(AIVehicle.GetVehicleType(vehicle), AIGroup.GROUP_INVALID);
+	if (!AIGroup.IsValidGroup(g)) return null;
+	local taken = {};
+	foreach (o, _ in AIGroupList()) {
+		local n = AIGroup.GetName(o);
+		if (o != g && n != null) taken[n] <- true;
+	}
+	local unique = name;
+	for (local i = 2; unique in taken; i++) unique = name + " " + i;
+	AIGroup.SetName(g, unique);
+	AIGroup.MoveVehicle(g, vehicle);
+	AILog.Info("Line named: " + unique);
+	return g;
+}
+
+/*
+ * Keep every line's vehicles in its group: a vehicle outside any group joins the group of a vehicle it
+ * shares orders with. A line with no group at all (built before lines were named, or by an older
+ * version of this AI) gets one, named from its stops by GuessLineName.
+ */
+function FreightTestAI::KeepLinesGrouped()
+{
+	foreach (v, _ in AIVehicleList()) {
+		if (AIVehicle.GetGroupID(v) != AIGroup.GROUP_DEFAULT || AIOrder.GetOrderCount(v) == 0) continue;
+		local g = null;
+		foreach (u, _ in AIVehicleList_SharedOrders(v)) {
+			if (AIVehicle.GetGroupID(u) != AIGroup.GROUP_DEFAULT) { g = AIVehicle.GetGroupID(u); break; }
+		}
+		if (g != null) AIGroup.MoveVehicle(g, v);
+		else this.NameLine(v, this.GuessLineName(v));
+	}
+}
+
+/*
+ * A line name from a vehicle's orders: the towns its first and last stops are in, and what it carries.
+ * A bus line within one town is a "Shuttle" between two stops or a "Circular" through more.
+ */
+function FreightTestAI::GuessLineName(v)
+{
+	local towns = [], stops = 0;
+	for (local i = 0; i < AIOrder.GetOrderCount(v); i++) {
+		if (!AIOrder.IsGotoStationOrder(v, i)) continue;
+		stops++;
+		local t = AITown.GetName(AITile.GetClosestTown(AIOrder.GetOrderDestination(v, i)));
+		if (towns.len() == 0 || towns[towns.len() - 1] != t) towns.append(t);
+	}
+	local where = towns.len() == 0 ? "Depot" : this.Between(towns[0], towns[towns.len() - 1]);
+	if (AIVehicle.GetVehicleType(v) == AIVehicle.VT_RAIL) return where + " Express";
+	foreach (c, _ in AICargoList()) {
+		if (AIVehicle.GetCapacity(v, c) <= 0) continue;
+		if (AICargo.HasCargoClass(c, AICargo.CC_PASSENGERS)) return where + (towns.len() > 1 ? " Bus" : stops > 2 ? " Circular" : " Shuttle");
+		return AICargo.GetName(c) + " " + where;
+	}
+	return where + " Line";
+}
+
+/*
+ * Name a truck stop after the industry it serves ("Fooville Coal Mine") rather than leaving the game's
+ * "Fooville Mines" style name, which says little about which industry it is. Station names are unique
+ * across all companies, so a name already in use is tried with " Yard" after it, then left alone.
+ */
+function FreightTestAI::NameStop(tile, name)
+{
+	local st = AIStation.GetStationID(tile);
+	if (!AIStation.IsValidStation(st)) return;
+	name = this.Short(name, 30);
+	local cur = AIBaseStation.GetName(st);
+	if (cur == name || cur == name + " Yard") return;
+	if (!AIBaseStation.SetName(st, name)) AIBaseStation.SetName(st, name + " Yard");
 }
 
 /* ---------- main ---------- */
@@ -462,6 +562,7 @@ function FreightTestAI::Start()
 				if (!this.BuildNextLink()) this.Sleep(DAY * 30);
 			}
 			this.ManageLinks();
+			this.KeepLinesGrouped();
 			if (AIDate.GetCurrentDate() - last_report > 180) { this.ReportChains(); last_report = AIDate.GetCurrentDate(); }
 		} catch (e) {
 			AILog.Error("Loop error: " + e);

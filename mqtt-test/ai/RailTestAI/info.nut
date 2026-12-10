@@ -5,7 +5,7 @@ class RailTestAI extends AIInfo {
 	function GetDescription() { return "Test AI: passenger rail from towns to one hub station, with feeder buses, to give cargodist transfers to show."; }
 	function GetVersion()     { return 1; }
 	function GetAPIVersion()  { return "17"; }
-	function GetDate()        { return "2026-12-09"; }
+	function GetDate()        { return "2026-12-10"; }
 	function CreateInstance() { return "RailTestAI"; }
 	function UseAsRandomAI()  { return false; }
 }
