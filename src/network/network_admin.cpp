@@ -1241,6 +1241,7 @@ void NetworkAdminUpdate(AdminUpdateFrequency freq)
 		MqttPublishMonthlyEconomy();
 		NetworkMqttPublishFleet();
 		NetworkMqttPublishCargo();
+		NetworkMqttPublishIndustries();
 	}
 	if (freq == AdminUpdateFrequency::Annually) NetworkMqttPublishMap();
 

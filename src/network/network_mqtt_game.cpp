@@ -40,6 +40,7 @@
 
 #include "table/strings.h"
 
+#include <map>
 #include <set>
 #include <vector>
 #include <chrono>
@@ -585,4 +586,129 @@ void NetworkMqttMapReport()
 		report.swap(_mqtt_map_report);
 	}
 	if (!report.empty()) IConsolePrint(CC_INFO, "{}", report);
+}
+
+static std::string MqttCargoLabel(CargoType c)
+{
+	const CargoSpec *cs = CargoSpec::Get(c);
+	return std::string(reinterpret_cast<const char *>(&cs->label), 4);
+}
+
+/**
+ * Publish every industry with what it produced, how much of that was transported and what it was delivered in the
+ * last complete month, plus the stations that serve it, and per cargo the totals over the map.
+ * Production chains (which industry types accept what others produce) can be read from `types`.
+ * Topic: out/industry/monthly.
+ */
+void NetworkMqttPublishIndustries()
+{
+	if (!NetworkMqttIsActive()) return;
+
+	struct CargoTotals { uint64_t produced = 0, transported = 0, delivered = 0; uint32_t producers = 0, served = 0, acceptors = 0, supplied = 0; };
+	std::map<CargoType, CargoTotals> totals;
+	struct TypeInfo { uint32_t count = 0; std::set<CargoType> produces, accepts; };
+	std::map<IndustryType, TypeInfo> types;
+
+	nlohmann::json industries = nlohmann::json::array();
+	for (const Industry *ind : Industry::Iterate()) {
+		TypeInfo &ti = types[ind->type];
+		ti.count++;
+
+		std::set<StationID> served_by;
+		nlohmann::json produced = nlohmann::json::array();
+		for (const auto &p : ind->Produced()) {
+			if (!IsValidCargoType(p.cargo)) continue;
+			ti.produces.insert(p.cargo);
+			const auto &h = p.history[LAST_MONTH];
+			for (const Station *st : ind->stations_near) {
+				if (st->goods[p.cargo].HasRating()) served_by.insert(st->index);
+			}
+			produced.push_back({
+				{"cargo", p.cargo},
+				{"label", MqttCargoLabel(p.cargo)},
+				{"production", h.production},
+				{"transported", h.transported},
+				{"waiting", p.waiting},
+				{"rate", p.rate},
+			});
+			CargoTotals &t = totals[p.cargo];
+			t.produced += h.production;
+			t.transported += h.transported;
+			t.producers++;
+			if (h.transported > 0) t.served++;
+		}
+		nlohmann::json accepted = nlohmann::json::array();
+		for (const auto &a : ind->Accepted()) {
+			if (!IsValidCargoType(a.cargo)) continue;
+			ti.accepts.insert(a.cargo);
+			const uint32_t delivered = a.history != nullptr ? (*a.history)[LAST_MONTH].accepted : 0;
+			accepted.push_back({
+				{"cargo", a.cargo},
+				{"label", MqttCargoLabel(a.cargo)},
+				{"delivered", delivered},
+				{"waiting", a.waiting},
+				{"last_accepted", a.last_accepted.base()},
+			});
+			CargoTotals &t = totals[a.cargo];
+			t.delivered += delivered;
+			t.acceptors++;
+			if (delivered > 0) t.supplied++;
+		}
+		nlohmann::json stations = nlohmann::json::array();
+		for (StationID sid : served_by) stations.push_back(sid.base());
+
+		industries.push_back({
+			{"industry", ind->index.base()},
+			{"type", ind->type},
+			{"name", GetString(STR_INDUSTRY_NAME, ind->index)},
+			{"x", TileX(ind->location.tile)},
+			{"y", TileY(ind->location.tile)},
+			{"town", ind->town != nullptr ? (int)ind->town->index.base() : -1},
+			{"prod_level", ind->prod_level},
+			{"produced", std::move(produced)},
+			{"accepted", std::move(accepted)},
+			{"served_by", std::move(stations)},
+		});
+	}
+
+	nlohmann::json type_list = nlohmann::json::array();
+	for (const auto &[type, ti] : types) {
+		nlohmann::json produces = nlohmann::json::array(), accepts = nlohmann::json::array();
+		for (CargoType c : ti.produces) produces.push_back(MqttCargoLabel(c));
+		for (CargoType c : ti.accepts) accepts.push_back(MqttCargoLabel(c));
+		type_list.push_back({
+			{"type", type},
+			{"name", GetString(GetIndustrySpec(type)->name)},
+			{"count", ti.count},
+			{"produces", std::move(produces)},
+			{"accepts", std::move(accepts)},
+		});
+	}
+
+	nlohmann::json cargo_list = nlohmann::json::array();
+	for (const auto &[c, t] : totals) {
+		cargo_list.push_back({
+			{"cargo", c},
+			{"label", MqttCargoLabel(c)},
+			{"name", GetString(CargoSpec::Get(c)->name)},
+			{"produced", t.produced},
+			{"transported", t.transported},
+			{"delivered", t.delivered},
+			{"producers", t.producers},
+			{"producers_served", t.served},
+			{"acceptors", t.acceptors},
+			{"acceptors_supplied", t.supplied},
+		});
+	}
+
+	EconTime::YearMonthDay ymd = EconTime::ConvertDateToYMD(EconTime::CurDate());
+	MqttPublishJson("industry/monthly", {
+		{"year", ymd.year.base()},
+		{"month", ymd.month + 1},
+		{"date", MqttEconDate()},
+		{"tick", _state_ticks.base()},
+		{"types", std::move(type_list)},
+		{"cargos", std::move(cargo_list)},
+		{"industries", std::move(industries)},
+	});
 }
