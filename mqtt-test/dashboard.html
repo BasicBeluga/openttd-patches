@@ -1532,7 +1532,7 @@ const F5 = {
 };
 /* Colours: logo (from the game's palette), sludge, its outline and two rings of glow. */
 const C = {
-  k: '#101010', o: '#fc8c00', O: '#fcb030', Y: '#fcd898', d: '#c85800', w: '#fcfcfc', g: '#b8b8b8', G: '#6cd428', L: '#a8f060', D: '#287814',
+  k: '#101010', o: '#fcb030', O: '#fcc464', Y: '#fce8c0', d: '#e49004', w: '#fcfcfc', g: '#d8d8d8', G: '#6cd428', L: '#a8f060', D: '#287814',
   t1: '#fcc464', t2: '#fc9c00', t3: '#c85800',
   sH: '#eaffb0', sB: '#a6ff3a', sM: '#5fdc1e', sD: '#2f9e14', sO: '#0b3d0b', ink: '#041204', h1: '#1b5410', h2: '#12380a',
 };
@@ -1583,7 +1583,8 @@ fn emis(a: f32) -> f32 { return max(0.0, (a * 255.0 - 1.0) / 254.0); }
   let px = clamp(vec2i(floor(fp)), vec2i(0), size - 1);
   let c = textureLoad(tex, px, 0);
   var col = u.bg.rgb;
-  if (c.a > 0.0) { col = c.rgb * (1.0 + u.a.w * emis(c.a)); }
+  let solid = c.a > 0.0 && emis(c.a) == 0.0;
+  if (c.a > 0.0) { col = c.rgb * (1.0 + u.a.w * max(emis(c.a), 0.3)); }
   var g = vec3f(0.0);
   for (var dy = -4; dy <= 4; dy++) {
     for (var dx = -4; dx <= 4; dx++) {
@@ -1594,7 +1595,8 @@ fn emis(a: f32) -> f32 { return max(0.0, (a * 255.0 - 1.0) / 254.0); }
       if (e > 0.0) { let d = fp - (vec2f(q) + 0.5); g += s.rgb * e * exp(-dot(d, d) / 6.0); }
     }
   }
-  return vec4f(col + g * u.bg.w, 1.0);
+  /* Glow spills only lightly onto solid pixels such as the logo, so they keep their colour. */
+  return vec4f(col + g * u.bg.w * select(1.0, 0.2, solid), 1.0);
 }`;
 async function initHDR() {
   const want = hdrParam === '1' || (hdrParam !== '0' && hdrQ.matches);
@@ -1674,9 +1676,9 @@ function frame(t) {
   LOGO.forEach((r, y) => { for (let x = 0; x < r.length; x++) if (r[x] !== '.') set(lx + x, ly + y, C[r[x]]); });
   const cx = lx + 17;
   for (let x = cx - 9; x <= cx + 9; x++) {
-    const depth = 7 + Math.round(hash(x, 1) * 3) - Math.floor(Math.abs(x - cx) / 3);
+    const depth = 4 + Math.round(hash(x, 1) * 2) - Math.floor(Math.abs(x - cx) / 3);
     for (let y = ly; y < ly + depth; y++) if (get(x, y) && get(x, y) !== C.k) goo(x, y, y === ly + depth - 1 ? C.sM : C.sB);
-    if (hash(x, 2) < 0.28) drips.push({ x, y: ly + depth, max: 4 + Math.round(hash(x, 3) * 6), over: true });
+    if (depth > 1 && hash(x, 2) < 0.18) drips.push({ x, y: ly + depth, max: 2 + Math.round(hash(x, 3) * 3), over: true });
   }
   for (const [dx, dy] of [[12, 26], [22, 26], [4, 21], [30, 21]]) drips.push({ x: lx + dx, y: ly + dy, max: 30, over: false });
   /* OPENTTD in orange, with goo poured over the tops of the letters. */
