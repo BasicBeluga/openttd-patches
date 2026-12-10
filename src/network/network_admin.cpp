@@ -1241,6 +1241,7 @@ void NetworkAdminUpdate(AdminUpdateFrequency freq)
 		MqttPublishMonthlyEconomy();
 		NetworkMqttPublishFleet();
 		NetworkMqttPublishCargo();
+		NetworkMqttPublishIndustries();
 	}
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
