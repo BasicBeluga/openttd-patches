@@ -42,5 +42,8 @@ void NetworkMqttVehicleDeparting(const Vehicle *v);
 void NetworkMqttPublishFleet();
 void NetworkMqttPublishCargo();
 void NetworkMqttPublishIndustries();
+void NetworkMqttPublishMap();
+void NetworkMqttWaitForMap();
+void NetworkMqttMapReport();
 
 #endif /* NETWORK_MQTT_H */

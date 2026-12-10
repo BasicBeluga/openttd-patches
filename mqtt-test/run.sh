@@ -10,6 +10,8 @@
 # Set FREIGHT_AI=<n> to add n FreightTestAI companies (trucks between industries, following production chains).
 # Set CARGODIST_FREIGHT=<manual|asymmetric|symmetric> for the distribution of all other cargos (default: the config's, manual).
 # Set CFG=<file> to use another config next to test.cfg, e.g. CFG=steeltown.cfg (FIRS 5, Steeltown economy).
+# Set MAP_BITS=<n> to generate a 2^n x 2^n map (JGRPP allows up to 2^20 a side, 2^28 tiles); GEN_WAIT=<seconds>
+#   to give generation time before connecting (default 8; about 240 for 4096x4096).
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -18,7 +20,20 @@ DURATION="${1:-360}"; NUM_AI="${2:-3}"; SEED="${3:-12345}"
 OUT="${OUT:-$HERE/out}"
 
 mkdir -p "$OUT"
-if grep -q '^\[newgrf\]' "$HERE/${CFG:-test.cfg}" && [ -z "$(ls -A "$HERE/newgrf" 2>/dev/null)" ]; then
+CFG_FILE="${CFG:-test.cfg}"
+if [ -n "$MAP_BITS" ]; then
+  # The config must stay next to ai/ and game/, so the variant is written there (and ignored by git).
+  VARIANT=".map$MAP_BITS-$CFG_FILE"
+  if grep -q '^map_x' "$HERE/$CFG_FILE"; then
+    sed -e "s/^map_x = .*/map_x = $MAP_BITS/" -e "s/^map_y = .*/map_y = $MAP_BITS/" "$HERE/$CFG_FILE" > "$HERE/$VARIANT"
+  elif grep -q '^\[game_creation\]' "$HERE/$CFG_FILE"; then
+    sed -e "/^\[game_creation\]/a map_x = $MAP_BITS\nmap_y = $MAP_BITS" "$HERE/$CFG_FILE" > "$HERE/$VARIANT"
+  else
+    { cat "$HERE/$CFG_FILE"; printf '[game_creation]\nmap_x = %s\nmap_y = %s\n' "$MAP_BITS" "$MAP_BITS"; } > "$HERE/$VARIANT"
+  fi
+  CFG_FILE="$VARIANT"
+fi
+if grep -q '^\[newgrf\]' "$HERE/$CFG_FILE" && [ -z "$(ls -A "$HERE/newgrf" 2>/dev/null)" ]; then
   echo "${CFG} needs NewGRFs in $HERE/newgrf/ (see the comment at the top of ${CFG})" >&2; exit 1
 fi
 # ai/ and game/ next to test.cfg are found automatically.
@@ -33,13 +48,13 @@ FREIGHT="${FREIGHT_AI:-0}"
 if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; FREIGHT=0; else MAP_ARGS=(-G "$SEED"); fi
 RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
 TOTAL_AI=$((NUM_AI + RAIL + FREIGHT))
-"$OPENTTD" -D -x -c "$HERE/${CFG:-test.cfg}" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
+"$OPENTTD" -D -x -c "$HERE/$CFG_FILE" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 exec 3>"$FIFO"
 # One console command at a time: the dedicated server polls stdin for readiness but reads it through a buffered
 # stream, so a line that arrives together with the one before stays unread until more input comes.
 cmd() { echo "$1" >&3; sleep 0.3; }
-sleep 8
+for ((w = 0; w < ${GEN_WAIT:-8}; w++)); do sleep 1; done
 cmd "mqtt connect 127.0.0.1 1883 openttd"
 sleep 2
 [ "${VEHICLE_EVENTS:-0}" = "1" ] && cmd "mqtt vehicle_events on"
@@ -76,6 +91,9 @@ if [ "${TIMETABLE:-0}" = "1" ] && [ "$NUM_AI" -ge 3 ]; then
 else
   sleep "$DURATION"
 fi
+# A fresh map snapshot, so the recording ends with the map as it is now.
+cmd "mqtt map"
+sleep 2
 cmd "save ${SAVE_NAME:-sample_map}"
 sleep 3
 cmd "quit"

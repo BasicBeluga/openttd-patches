@@ -1243,6 +1243,7 @@ void NetworkAdminUpdate(AdminUpdateFrequency freq)
 		NetworkMqttPublishCargo();
 		NetworkMqttPublishIndustries();
 	}
+	if (freq == AdminUpdateFrequency::Annually) NetworkMqttPublishMap();
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		for (AdminUpdateType i : EnumRange(AdminUpdateType::End)) {

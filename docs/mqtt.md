@@ -14,6 +14,7 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
     mqtt status
     mqtt allow_console on|off                         # off by default
     mqtt vehicle_events on|off                        # off by default; high volume
+    mqtt map                                          # publish the whole map (also on connect and yearly)
     mqtt publish <subtopic> <payload>
     mqtt disconnect
 
@@ -27,6 +28,8 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
 | `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
 | `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
+| `<prefix>/out/map/tiles` | out | retained; when the bridge connects, on `mqtt map` and at each year start: every tile's height and type, with towns, industries, companies and bridges (see below) |
+
 | `<prefix>/out/industry/monthly` | out | at each month start: every industry with its production, transported share and deliveries in the last complete month, the stations serving it, per cargo the map totals, and per industry type the cargos it produces and accepts (see below) |
 | `<prefix>/out/vehicle/arrive` | out | a vehicle starts loading at a station: vehicle, unit, company, route, order index, station, JGRPP state tick, date, timetable lateness in ticks (`late`, negative when early, after the timetable update at that stop) and whether the vehicle's timetable has started (`tt`). Only with `vehicle_events on` |
 | `<prefix>/out/vehicle/depart` | out | as `arrive`, plus `load` (percent of capacity on departure) and `income` (revenue settled during this stop, including transfer credits). Only with `vehicle_events on` |
@@ -77,6 +80,60 @@ link graph overlay. Cargo does not record its final destination, but following t
 splits from station to station until the next hop is the station itself gives the planned
 flow from each origin to each destination; the dashboard's flow matrix does this. With manual distribution there are no planned flows, and `waiting`
 per link is 0 because cargo is not assigned to a next hop.
+
+## World map: `map/tiles` and `world.html`
+
+A snapshot of the whole map, retained so a viewer that connects later gets it. JSON with:
+
+- `size_x`, `size_y`, `date`, `year`, `tick`, `landscape` (0 temperate, 1 arctic, 2 tropic, 3 toyland), `snow_line` (arctic only, else `-1`).
+- `data`: four planes of `size_x × size_y` bytes each, in tile index order (x fastest): `height` (tile corner height level, capped at 255), `class`, `detail` and `extra`. Deflated with zlib (`encoding` `deflate+base64`; browsers inflate it with `DecompressionStream('deflate')`), or plain `base64` in a build without zlib. A 256×256 map is about 70 kB, a 4096×4096 one about 18 MB.
+- `towns` (name, position, population), `industries` (name, type, position, size), `industry_types` (type id → name), `companies` (name, colour index) and `bridges` (both ends, deck height level, transport type 0 rail / 1 road / 2 water, owner).
+
+| `class` | Tile | `detail` | `extra` |
+|---|---|---|---|
+| 0 | void (map border) | | |
+| 1–6 | grass, rough land, rocks, farm fields, snow, desert | density 0–3 | field type (fields) |
+| 7 | trees | count (bits 0–2), ground (bits 4–6) | tree type |
+| 8–13 | sea, coast, river, canal, lock, ship depot | | owner |
+| 14 | house | residents per tile | house type (low byte) |
+| 15 | industry | industry type | |
+| 16 | rail | track bits (X, Y, upper, lower, left, right), bit 6 signals | owner |
+| 17 | rail depot | entrance direction | owner |
+| 18 | road | road bits (NW, SW, SE, NE), tram bits in the high nibble | owner |
+| 19 | level crossing | road axis (0 along x) | owner |
+| 20 | road depot | entrance direction | owner |
+| 21 | station | type: rail, airport, truck, bus, oil rig, dock, buoy, rail waypoint, road waypoint | owner |
+| 22, 23 | tunnel entrance, bridge head | transport type (bits 0–1), direction (bits 2–3) | owner |
+| 24 | object | object type (transmitter, lighthouse, statue, owned land, HQ, then NewGRF objects) | owner |
+
+Owners are company ids, 15 for a town and 16 for none.
+
+Only reading the tiles runs on the game thread (about 0.3 s for 4096×4096); compressing and
+sending run on a background thread (about 3.5 s more at that size), and `mqtt disconnect` waits
+for it. The server console reports both times and the size.
+
+`mqtt-test/world.html` draws it in 3D in the browser (WebGL2, no libraries): terrain with sea,
+rivers and canals, trees, houses (height from residents), industries, stations, depots, bridges,
+rail and road, with town and industry names. Drag to pan, right-drag or Shift-drag to rotate,
+scroll to zoom; on touch, one finger pans and two fingers pinch and rotate; WASD or arrows move,
+Q/E turn, R resets. A slider exaggerates height, and "Colour by owner" tints rail and stations by
+company. Hovering shows what a tile is, its owner and the nearest town. It reads a live broker
+like the dashboard (`world.html?url=ws://host:9001&connect=1`), or the last snapshot in a
+recorded `mqtt.log`. Up to 512×512 the whole map is built in full detail. A bigger map has a
+coarse mesh of the whole map (cells of up to 8×8 tiles, coloured by the mean of their tiles, so
+towns, forest and water still show), and each 64×64-tile chunk near the camera is rebuilt with
+cells of 4, 2 or 1 tiles, chosen from its distance so a cell stays about 9 pixels on screen. The
+4- and 2-tile levels carry blocks as tall as the buildings under them and clumps for forest, so
+towns grow in as you zoom rather than appear at once; chunk edges hang short skirts that hide the
+cracks between levels, and a chunk only changes level once clearly past the threshold. A level
+change cross-fades over 0.4 s: the old and new meshes take complementary pixels of a 4×4 dither
+pattern (no transparency sorting needed), and the same happens to and from the global mesh. Chunks
+are built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
+
+`run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
+minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
+ends with a current map. Large maps run slowly: 4096×4096 with three AIs reaches only a few
+game months in two minutes at full speed on four cores.
 
 ## Industries: `industry/monthly`
 

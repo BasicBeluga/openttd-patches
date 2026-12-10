@@ -18,15 +18,39 @@
 #include "../cargotype.h"
 #include "../settings_type.h"
 #include "../linkgraph/linkgraph.h"
-#include "../industry.h"
+#include "../clear_map.h"
+#include "../tree_map.h"
+#include "../water_map.h"
+#include "../rail_map.h"
+#include "../road_map.h"
+#include "../station_map.h"
+#include "../bridge_map.h"
+#include "../tunnel_map.h"
+#include "../tunnelbridge_map.h"
+#include "../town_map.h"
 #include "../town.h"
+#include "../industry_map.h"
+#include "../industry.h"
+#include "../object_map.h"
+#include "../company_base.h"
+#include "../house.h"
+#include "../landscape.h"
+#include "../console_func.h"
 #include "../3rdparty/nlohmann/json.hpp"
 
 #include "table/strings.h"
 
 #include <map>
 #include <set>
+#include <vector>
+#include <chrono>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
+
+#if defined(WITH_ZLIB)
+#	include <zlib.h>
+#endif
 
 #include "../safeguards.h"
 
@@ -324,6 +348,244 @@ void NetworkMqttPublishCargo()
 		{"ticks_per_day", DAY_TICKS * DayLengthFactor()},
 		{"cargos", std::move(cargos)},
 	});
+}
+
+/* ---------- world map ---------- */
+
+/** Tile classes in the map/tiles snapshot. Documented in docs/mqtt.md; keep the two in step. */
+enum MqttTileClass : uint8_t {
+	MTC_VOID = 0, MTC_GRASS, MTC_ROUGH, MTC_ROCKS, MTC_FIELDS, MTC_SNOW, MTC_DESERT, MTC_TREES,
+	MTC_SEA, MTC_COAST, MTC_RIVER, MTC_CANAL, MTC_LOCK, MTC_SHIP_DEPOT,
+	MTC_HOUSE, MTC_INDUSTRY, MTC_RAIL, MTC_RAIL_DEPOT, MTC_ROAD, MTC_CROSSING, MTC_ROAD_DEPOT,
+	MTC_STATION, MTC_TUNNEL, MTC_BRIDGE_HEAD, MTC_OBJECT,
+};
+
+static std::thread _mqtt_map_thread; ///< Compresses and sends a map snapshot.
+static std::mutex _mqtt_map_report_mutex;
+static std::string _mqtt_map_report; ///< Result of the last snapshot, printed on the game thread.
+
+static std::string MqttBase64(const uint8_t *data, size_t len)
+{
+	static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	out.reserve((len + 2) / 3 * 4);
+	for (size_t i = 0; i < len; i += 3) {
+		uint32_t n = data[i] << 16;
+		if (i + 1 < len) n |= data[i + 1] << 8;
+		if (i + 2 < len) n |= data[i + 2];
+		out += table[(n >> 18) & 63];
+		out += table[(n >> 12) & 63];
+		out += i + 1 < len ? table[(n >> 6) & 63] : '=';
+		out += i + 2 < len ? table[n & 63] : '=';
+	}
+	return out;
+}
+
+/** Class, detail and extra bytes of one tile; the height is stored separately. */
+static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t &extra)
+{
+	cls = MTC_VOID;
+	detail = 0;
+	extra = 0;
+	auto owner = [&]() { return static_cast<uint8_t>(GetTileOwner(t).base()); };
+	switch (GetTileType(t)) {
+		case TileType::Clear:
+			if (IsSnowTile(t)) {
+				cls = MTC_SNOW;
+			} else {
+				switch (GetClearGround(t)) {
+					case ClearGround::Rough: cls = MTC_ROUGH; break;
+					case ClearGround::Rocks: cls = MTC_ROCKS; break;
+					case ClearGround::Fields: cls = MTC_FIELDS; extra = static_cast<uint8_t>(GetFieldType(t)); break;
+					case ClearGround::Desert: cls = MTC_DESERT; break;
+					default: cls = MTC_GRASS; break;
+				}
+			}
+			detail = static_cast<uint8_t>(GetClearDensity(t));
+			break;
+		case TileType::Trees:
+			cls = MTC_TREES;
+			detail = static_cast<uint8_t>(GetTreeCount(t) | (to_underlying(GetTreeGround(t)) << 4));
+			extra = static_cast<uint8_t>(GetTreeType(t));
+			break;
+		case TileType::Water:
+			if (IsShipDepot(t)) cls = MTC_SHIP_DEPOT;
+			else if (IsLock(t)) cls = MTC_LOCK;
+			else if (IsCoast(t)) cls = MTC_COAST;
+			else if (IsRiver(t)) cls = MTC_RIVER;
+			else if (IsCanal(t)) cls = MTC_CANAL;
+			else cls = MTC_SEA;
+			extra = owner();
+			break;
+		case TileType::Railway:
+			if (IsRailDepot(t)) {
+				cls = MTC_RAIL_DEPOT;
+				detail = static_cast<uint8_t>(GetRailDepotDirection(t));
+			} else {
+				cls = MTC_RAIL;
+				detail = static_cast<uint8_t>(GetTrackBits(t)) | (HasSignals(t) ? 0x40 : 0);
+			}
+			extra = owner();
+			break;
+		case TileType::Road:
+			if (IsRoadDepot(t)) {
+				cls = MTC_ROAD_DEPOT;
+				detail = static_cast<uint8_t>(GetRoadDepotDirection(t));
+			} else if (IsLevelCrossing(t)) {
+				cls = MTC_CROSSING;
+				detail = static_cast<uint8_t>(GetCrossingRoadAxis(t));
+			} else {
+				cls = MTC_ROAD;
+				detail = static_cast<uint8_t>(GetRoadBits(t, RoadTramType::Road).base() | (GetRoadBits(t, RoadTramType::Tram).base() << 4));
+			}
+			extra = owner();
+			break;
+		case TileType::House: {
+			cls = MTC_HOUSE;
+			HouseID id = GetHouseType(t);
+			extra = static_cast<uint8_t>(id);
+			/* The population of a multi-tile house is on its northern part; share it over the parts. */
+			HouseID north = id;
+			GetHouseNorthPart(north);
+			const HouseSpec *hs = HouseSpec::Get(north);
+			uint parts = hs->building_flags.Test(BuildingFlag::Size2x2) ? 4 : (hs->building_flags.Any({BuildingFlag::Size2x1, BuildingFlag::Size1x2}) ? 2 : 1);
+			detail = static_cast<uint8_t>(std::min<uint>(255, hs->population / parts));
+			break;
+		}
+		case TileType::Station:
+			cls = MTC_STATION;
+			detail = static_cast<uint8_t>(GetStationType(t));
+			extra = owner();
+			break;
+		case TileType::Industry:
+			cls = MTC_INDUSTRY;
+			detail = static_cast<uint8_t>(GetIndustryType(t));
+			break;
+		case TileType::TunnelBridge:
+			cls = IsTunnel(t) ? MTC_TUNNEL : MTC_BRIDGE_HEAD;
+			detail = static_cast<uint8_t>(to_underlying(GetTunnelBridgeTransportType(t)) | (to_underlying(GetTunnelBridgeDirection(t)) << 2));
+			extra = owner();
+			break;
+		case TileType::Object:
+			cls = MTC_OBJECT;
+			detail = static_cast<uint8_t>(GetObjectType(t));
+			extra = owner();
+			break;
+		default:
+			break;
+	}
+}
+
+/**
+ * Publish the whole map: per tile its height, class, detail and extra byte (four planes of Map::Size() bytes,
+ * tiles in index order, x fastest), deflated with zlib when available and base64 encoded, plus the towns,
+ * industries, companies and bridges for labels and 3D drawing. Retained, so a viewer that connects later gets it.
+ * Topic: out/map/tiles.
+ */
+void NetworkMqttPublishMap()
+{
+	if (!NetworkMqttIsActive()) return;
+
+	const auto started = std::chrono::steady_clock::now();
+	const size_t size = Map::Size();
+	std::vector<uint8_t> planes(size * 4);
+	nlohmann::json bridges = nlohmann::json::array();
+	for (TileIndex t(0); t < Map::Size(); ++t) {
+		const size_t i = t.base();
+		planes[i] = static_cast<uint8_t>(std::min<uint>(255, TileHeight(t)));
+		MqttClassifyTile(t, planes[size + i], planes[2 * size + i], planes[3 * size + i]);
+		if (IsBridgeTile(t)) {
+			TileIndex other = GetOtherBridgeEnd(t);
+			if (other > t) {
+				bridges.push_back({
+					{"x1", TileX(t)}, {"y1", TileY(t)}, {"x2", TileX(other)}, {"y2", TileY(other)},
+					{"z", GetBridgeHeight(t)},
+					{"transport", to_underlying(GetTunnelBridgeTransportType(t))},
+					{"owner", GetTileOwner(t).base()},
+				});
+			}
+		}
+	}
+
+	nlohmann::json towns = nlohmann::json::array();
+	for (const Town *town : Town::Iterate()) {
+		towns.push_back({
+			{"town", town->index.base()}, {"name", GetString(STR_TOWN_NAME, town->index)},
+			{"x", TileX(town->xy)}, {"y", TileY(town->xy)}, {"population", town->cache.population},
+		});
+	}
+	nlohmann::json industries = nlohmann::json::array();
+	nlohmann::json industry_types = nlohmann::json::object();
+	for (const Industry *ind : Industry::Iterate()) {
+		industries.push_back({
+			{"industry", ind->index.base()}, {"type", ind->type}, {"name", GetString(STR_INDUSTRY_NAME, ind->index)},
+			{"x", TileX(ind->location.tile)}, {"y", TileY(ind->location.tile)}, {"w", ind->location.w}, {"h", ind->location.h},
+		});
+		industry_types[std::to_string(ind->type)] = GetString(GetIndustrySpec(ind->type)->name);
+	}
+	nlohmann::json companies = nlohmann::json::array();
+	for (const Company *c : Company::Iterate()) {
+		companies.push_back({{"company", c->index.base()}, {"name", GetString(STR_COMPANY_NAME, c->index)}, {"colour", to_underlying(c->colour)}});
+	}
+
+	EconTime::YearMonthDay ymd = EconTime::ConvertDateToYMD(EconTime::CurDate());
+	nlohmann::json j = {
+		{"date", MqttEconDate()},
+		{"year", ymd.year.base()},
+		{"tick", _state_ticks.base()},
+		{"size_x", Map::SizeX()},
+		{"size_y", Map::SizeY()},
+		{"landscape", to_underlying(_settings_game.game_creation.landscape)},
+		{"snow_line", _settings_game.game_creation.landscape == LandscapeType::Arctic ? GetSnowLine() : -1},
+		{"planes", {"height", "class", "detail", "extra"}},
+		{"towns", std::move(towns)},
+		{"industries", std::move(industries)},
+		{"industry_types", std::move(industry_types)},
+		{"companies", std::move(companies)},
+		{"bridges", std::move(bridges)},
+	};
+	const auto game_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+
+	/* Compressing a big map takes seconds: do that, and sending, off the game thread. Only one at a time. */
+	NetworkMqttWaitForMap();
+	_mqtt_map_thread = std::thread([planes = std::move(planes), j = std::move(j), game_ms, started]() mutable {
+		std::string encoding = "base64";
+		std::string data;
+#if defined(WITH_ZLIB)
+		uLongf packed_len = compressBound(static_cast<uLong>(planes.size()));
+		std::vector<uint8_t> packed(packed_len);
+		if (compress2(packed.data(), &packed_len, planes.data(), static_cast<uLong>(planes.size()), 6) == Z_OK) {
+			data = MqttBase64(packed.data(), packed_len);
+			encoding = "deflate+base64";
+		}
+#endif
+		if (data.empty()) data = MqttBase64(planes.data(), planes.size());
+		planes = {};
+		j["encoding"] = encoding;
+		j["data"] = std::move(data);
+		const std::string payload = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+		NetworkMqttPublish("map/tiles", payload, true);
+		const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+		std::lock_guard<std::mutex> lock(_mqtt_map_report_mutex);
+		_mqtt_map_report = fmt::format("MQTT: published the map, {} kB: {} ms on the game thread, {} ms in all.", payload.size() / 1024, game_ms, total_ms);
+	});
+}
+
+/** Wait for a map snapshot still being compressed or sent. Called before disconnecting. */
+void NetworkMqttWaitForMap()
+{
+	if (_mqtt_map_thread.joinable()) _mqtt_map_thread.join();
+}
+
+/** Print the result of the last map snapshot, on the game thread. */
+void NetworkMqttMapReport()
+{
+	std::string report;
+	{
+		std::lock_guard<std::mutex> lock(_mqtt_map_report_mutex);
+		report.swap(_mqtt_map_report);
+	}
+	if (!report.empty()) IConsolePrint(CC_INFO, "{}", report);
 }
 
 static std::string MqttCargoLabel(CargoType c)
