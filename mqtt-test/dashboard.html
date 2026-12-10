@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenTTD MQTT dashboard</title>
+<title>OpenTTD Sloppanel</title>
 <!--
   Live dashboard for the OpenTTD MQTT bridge (see docs/mqtt.md).
   Live: connects to the broker over MQTT-over-WebSockets (mqtt-test/mosquitto.conf listens on 9001).
@@ -144,8 +144,8 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
   --ottd-black: #101010; --ottd-dark: #626562; --ottd-face: #a8a8a8; --ottd-lighter: #c8c8c8; --ottd-light: #fcfcfc;
   --ottd-cap: #50683c; --ottd-cap-dark: #1c3418; --ottd-cap-light: #80945c; --ottd-cap-text: #b4cc7c;
   --ottd-orange: #fcb030; --ottd-yellow: #fcdc00; --ottd-tip: #fcfcc0;
-  --ottd-raised: inset 1px 1px 0 var(--ottd-light), inset -1px -1px 0 var(--ottd-dark);
-  --ottd-lowered: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light);
+  --ottd-raised: inset 2px 2px 0 var(--ottd-light), inset -2px -2px 0 var(--ottd-dark);
+  --ottd-lowered: inset 2px 2px 0 var(--ottd-dark), inset -2px -2px 0 var(--ottd-light);
   --page: #2c4420; --surface-1: var(--ottd-face); --text-primary: var(--ottd-black); --text-secondary: #303030;
   --grid: #838583; --axis: var(--ottd-dark); --border: var(--ottd-black);
   --good: #54b818; --critical: #fc0000; --warning: var(--ottd-yellow);
@@ -170,7 +170,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 :root[data-theme="openttd"] .card > .rdhead:first-child {
   margin: -12px -14px 10px; padding: 4px 10px; background: var(--ottd-cap);
   border-bottom: 1px solid var(--ottd-black);
-  box-shadow: inset 1px 1px 0 var(--ottd-cap-dark), inset -1px -1px 0 var(--ottd-cap-light);
+  box-shadow: inset 2px 2px 0 var(--ottd-cap-dark), inset -2px -2px 0 var(--ottd-cap-light);
 }
 :root[data-theme="openttd"] .card > h2:first-child,
 :root[data-theme="openttd"] .card > .rdhead:first-child h2 { color: var(--ottd-light); text-shadow: 1px 1px 0 var(--ottd-black); font-weight: 700; }
@@ -180,7 +180,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 :root[data-theme="openttd"] .tile .label { color: var(--ottd-black); }
 :root[data-theme="openttd"] .tile .value {
   background: var(--ottd-black); color: var(--ottd-yellow); padding: 2px 8px; margin-top: 4px;
-  box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light); font-weight: 700;
+  box-shadow: inset 2px 2px 0 var(--ottd-dark), inset -2px -2px 0 var(--ottd-light); font-weight: 700;
 }
 :root[data-theme="openttd"] button:not(.sortbtn),
 :root[data-theme="openttd"] .filebtn,
@@ -197,7 +197,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 :root[data-theme="openttd"] .sortbtn { color: var(--ottd-black); font-weight: 700; }
 :root[data-theme="openttd"] input[type=text] {
   background: var(--ottd-black); color: var(--ottd-light); border: 1px solid var(--ottd-black);
-  box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light); caret-color: var(--ottd-light);
+  box-shadow: inset 2px 2px 0 var(--ottd-dark), inset -2px -2px 0 var(--ottd-light); caret-color: var(--ottd-light);
 }
 :root[data-theme="openttd"] .pill .dot { border: 1px solid var(--ottd-black); }
 :root[data-theme="openttd"] th { color: var(--ottd-black); font-weight: 700; }
@@ -208,27 +208,53 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
   --surface-1: var(--ottd-black); --text-primary: var(--ottd-light); --text-secondary: var(--ottd-lighter);
   --grid: #303030; --axis: var(--ottd-dark);
   background: var(--ottd-black); padding: 8px 10px 4px;
-  border: 1px solid var(--ottd-black); box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light);
+  border: 1px solid var(--ottd-black); box-shadow: inset 2px 2px 0 var(--ottd-dark), inset -2px -2px 0 var(--ottd-light);
 }
 :root[data-theme="openttd"] :is(#ch-money, #ch-vehicles, #ch-income, #ch-cmds, #rd-string, #rd-profile, #cn-main) .empty { color: var(--ottd-lighter); }
 /* Event feed: the in-game console. */
 :root[data-theme="openttd"] #feed {
   --grid: #202020; background: var(--ottd-black); color: var(--ottd-light); padding: 4px 8px;
-  box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light); border: 1px solid var(--ottd-black);
+  box-shadow: inset 2px 2px 0 var(--ottd-dark), inset -2px -2px 0 var(--ottd-light); border: 1px solid var(--ottd-black);
 }
 :root[data-theme="openttd"] #feed .k { color: var(--ottd-orange); width: 17ch; }
 :root[data-theme="openttd"] .viz-root input[type=checkbox] { accent-color: var(--ottd-cap); }
 :root[data-theme="openttd"] #feed .muted { color: var(--ottd-lighter); }
 :root[data-theme="openttd"] .tooltip { --text-secondary: #303030; background: var(--ottd-tip); color: var(--ottd-black); border: 1px solid var(--ottd-black); box-shadow: none; }
 :root[data-theme="openttd"] code { background: var(--ottd-lighter); padding: 0 3px; }
+/* Tables: tighter rows, like the game's list windows. */
+:root[data-theme="openttd"] :is(th, td) { padding: 1px 6px; line-height: 1.3; }
+:root[data-theme="openttd"] .card h3 { margin-top: 10px; }
+/* Graphs: no anti-aliasing on lines, bars and markers, so they step in whole pixels like the in-game graphs. */
+:root[data-theme="openttd"] .viz-root svg :is(path, line, rect, circle, polyline, polygon) { shape-rendering: crispEdges; }
+:root[data-theme="openttd"] .viz-root svg rect { rx: 0; ry: 0; }
+/* Sloppanel banner: pixel art drawn on a small canvas and scaled up without smoothing. */
+.slop { display: none; }
+:root[data-theme="openttd"] .slop {
+  display: block; position: relative; overflow: hidden; margin: -20px -24px 14px; height: 152px;
+  background: #0a1606; border-bottom: 2px solid var(--ottd-black); box-shadow: inset 0 -2px 0 #1b5410;
+}
+.slop canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; }
+#slop-glow { filter: blur(9px) saturate(1.4); opacity: 0.8; }
+:root[data-theme="openttd"] header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 600px) { :root[data-theme="openttd"] .slop { margin: -14px -12px 12px; } }
+/* Wide screens: the controls sit in the banner, right of the art. */
+@media (min-width: 1100px) {
+  :root[data-theme="openttd"] .top { display: grid; margin-bottom: 14px; }
+  :root[data-theme="openttd"] .top > * { grid-area: 1 / 1; }
+  :root[data-theme="openttd"] .top .slop { margin-bottom: 0; }
+  :root[data-theme="openttd"] .top header { position: relative; z-index: 1; align-self: start; margin: 0 0 0 calc(var(--slop-art, 520px) - 24px); padding-top: 4px; justify-content: flex-end; }
+  :root[data-theme="openttd"] .top header .controls { justify-content: flex-end; }
+}
 :root[data-theme="openttd"] :is(#ch-money, #ch-vehicles, #ch-income, #ch-cmds, #rd-string, #rd-profile, #cn-main) code { background: #303030; color: var(--ottd-light); }
 :root[data-theme="openttd"] .card > .rdhead:first-child code { background: var(--ottd-cap-dark); color: var(--ottd-cap-text); }
 </style>
 </head>
 <body>
 <div class="viz-root">
+  <div class="top">
+  <div class="slop" aria-hidden="true"><canvas id="slop-glow"></canvas><canvas id="slop"></canvas></div>
   <header>
-    <h1>OpenTTD MQTT dashboard</h1>
+    <h1>OpenTTD Sloppanel</h1>
     <span id="status" class="pill"><span class="dot"></span><span id="statustext">Not connected</span></span>
     <div class="controls">
       <input id="url" type="text" value="ws://localhost:9001" aria-label="Broker WebSocket URL">
@@ -241,6 +267,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
       </select>
     </div>
   </header>
+  </div>
 
   <section class="tiles" aria-label="Summary">
     <div class="tile"><div class="label">Game date</div><div class="value" id="k-date">–</div></div>
@@ -1450,6 +1477,183 @@ function render() {
   renderRoutes();
   cargoNetwork();
   feed();
+}
+
+/* ---------- Sloppanel banner (OpenTTD theme): pixel art on a small canvas, scaled up without smoothing ---------- */
+{
+const LOGO = [
+  '...................................',
+  '.................k.................',
+  '................kYk................',
+  '...............kYOYk...............',
+  '..............kYOOOYk..............',
+  '.............kYOOOOOYk.............',
+  '............kYOOOOOooYk............',
+  '...........kYOOOOOooooYk...........',
+  '..........kYOOOOwwkoooodk..........',
+  '.........kYOOOwwwwwwkooodk.........',
+  '........kYOOOwgkwgkggkooodk........',
+  '.......kYOOOOwgkwgkkkkoooddk.......',
+  '......kYOOOOOwwkwwkoooooddddk......',
+  '.....kYOOOOOokgwwwwwkooddddddk.....',
+  '....kkkYOOOoookkwgkwgkddddddkkk....',
+  '...kkLkkYOoooooowgkwgkdddddkkLkk...',
+  '...kDGLkkYooowwkwwkwgkddddkkLGDk...',
+  '...kkDGLkkYookgwwwggkkdddkkLDDkk...',
+  '....kkDGLkkYookkggkkkdddkkLDDkk....',
+  '.....kkDDLkkdoookkkddddkkLDDkk.....',
+  '......kkDGLkkdooddddddkkLDDkk......',
+  '.......kkDGLkkdddddddkkLDDkk.......',
+  '........kkDDLkkdddddkkLDDkk........',
+  '.........kkDGLkkdddkkLDDkk.........',
+  '..........kkDGLkkdkkLDDkk..........',
+  '...........kkDGk.k.kGDkk...........',
+  '............kkkk...kkkk............'
+];
+/* Pixel fonts: 7x9 with 2px strokes for SLOPPANEL, 5x7 for OPENTTD. */
+const F7 = {
+  S: ['.#####.', '##...##', '##.....', '##.....', '.#####.', '.....##', '.....##', '##...##', '.#####.'],
+  L: ['##.....', '##.....', '##.....', '##.....', '##.....', '##.....', '##.....', '#######', '#######'],
+  O: ['.#####.', '##...##', '##...##', '##...##', '##...##', '##...##', '##...##', '##...##', '.#####.'],
+  P: ['######.', '##...##', '##...##', '##...##', '######.', '##.....', '##.....', '##.....', '##.....'],
+  A: ['..###..', '.##.##.', '##...##', '##...##', '#######', '##...##', '##...##', '##...##', '##...##'],
+  N: ['##...##', '###..##', '####.##', '##.####', '##..###', '##...##', '##...##', '##...##', '##...##'],
+  E: ['#######', '##.....', '##.....', '######.', '##.....', '##.....', '##.....', '##.....', '#######'],
+};
+const F5 = {
+  O: ['.###.', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
+  P: ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'],
+  E: ['#####', '#....', '#....', '####.', '#....', '#....', '#####'],
+  N: ['#...#', '##..#', '#.#.#', '#..##', '#...#', '#...#', '#...#'],
+  T: ['#####', '..#..', '..#..', '..#..', '..#..', '..#..', '..#..'],
+  D: ['###..', '#..#.', '#...#', '#...#', '#...#', '#..#.', '###..'],
+};
+/* Colours: logo (from the game's palette), sludge, its outline and two rings of glow. */
+const C = {
+  k: '#101010', o: '#fc8c00', O: '#fcb030', Y: '#fcd898', d: '#c85800', w: '#fcfcfc', g: '#b8b8b8', G: '#6cd428', L: '#a8f060', D: '#287814',
+  t1: '#fcc464', t2: '#fc9c00', t3: '#c85800',
+  sH: '#eaffb0', sB: '#a6ff3a', sM: '#5fdc1e', sD: '#2f9e14', sO: '#0b3d0b', ink: '#041204', h1: '#1b5410', h2: '#12380a',
+};
+const hash = (x, y) => { const v = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453; return v - Math.floor(v); };
+const canvas = $('slop'), glow = $('slop-glow'), band = canvas.parentElement;
+const ctx = canvas.getContext('2d'), gctx = glow.getContext('2d');
+const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+let W = 0, H = 40, S = 4, ox = 0, buf = null, mask = null, timer = null, tick = 0;
+
+function layout() {
+  const cssW = band.clientWidth;
+  S = Math.max(2, Math.min(4, Math.floor(cssW / 130)));
+  W = Math.ceil(cssW / S); H = 38;
+  band.style.height = H * S + 'px';
+  ox = Math.max(2, Math.round(parseFloat(getComputedStyle(document.querySelector('.viz-root')).paddingLeft) / S));
+  for (const c of [canvas, glow]) { c.width = W; c.height = H; c.style.width = W * S + 'px'; c.style.height = H * S + 'px'; }
+  buf = new Array(W * H); mask = new Uint8Array(W * H);
+  document.documentElement.style.setProperty('--slop-art', (ox + 125) * S + 'px');
+}
+const set = (x, y, c) => { if (x >= 0 && x < W && y >= 0 && y < H) buf[y * W + x] = c; };
+const get = (x, y) => (x >= 0 && x < W && y >= 0 && y < H) ? buf[y * W + x] : null;
+const goo = (x, y, c) => { if (x >= 0 && x < W && y >= 0 && y < H) { buf[y * W + x] = c; mask[y * W + x] = 1; } };
+const isGoo = (x, y) => x >= 0 && x < W && y >= 0 && y < H && mask[y * W + x] === 1;
+
+function frame(t) {
+  buf.fill(null); mask.fill(0);
+  const poolTop = H - 6;
+  const drips = [];
+  /* Logo, coated in sludge over its top, dripping down its faces. */
+  const lx = ox, ly = 3;
+  LOGO.forEach((r, y) => { for (let x = 0; x < r.length; x++) if (r[x] !== '.') set(lx + x, ly + y, C[r[x]]); });
+  const cx = lx + 17;
+  for (let x = cx - 9; x <= cx + 9; x++) {
+    const depth = 7 + Math.round(hash(x, 1) * 3) - Math.floor(Math.abs(x - cx) / 3);
+    for (let y = ly; y < ly + depth; y++) if (get(x, y) && get(x, y) !== C.k) goo(x, y, y === ly + depth - 1 ? C.sM : C.sB);
+    if (hash(x, 2) < 0.28) drips.push({ x, y: ly + depth, max: 4 + Math.round(hash(x, 3) * 6), over: true });
+  }
+  for (const [dx, dy] of [[12, 26], [22, 26], [4, 21], [30, 21]]) drips.push({ x: lx + dx, y: ly + dy, max: 30, over: false });
+  /* OPENTTD in orange, with goo poured over the tops of the letters. */
+  const cells = [];
+  let tx = lx + 38;
+  for (const ch of 'OPENTTD') {
+    cells.push([tx, 4, tx + 4, 10]);
+    F5[ch].forEach((r, y) => { for (let x = 0; x < 5; x++) if (r[x] === '#') set(tx + x, 4 + y, y < 2 ? C.t1 : y < 5 ? C.t2 : C.t3); });
+    tx += 6;
+  }
+  const tbox = [lx + 37, 2, tx, 12];
+  for (let y = 3; y < 12; y++) for (let x = lx + 37; x <= tx; x++)
+    if (!get(x, y) && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([i, j]) => { const c = get(x + i, y + j); return c === C.t1 || c === C.t2 || c === C.t3; })) set(x, y, C.k);
+  for (let x = lx + 38; x < tx - 1; x++) {
+    if (hash(x, 4) < 0.6) goo(x, 3, C.sB);
+    if (hash(x, 6) < 0.14 && get(x, 4)) { goo(x, 4, C.sM); drips.push({ x, y: 5, max: 2 + Math.round(hash(x, 7) * 3), over: true }); }
+  }
+  /* SLOPPANEL, made of sludge. */
+  let sx = lx + 38;
+  const sy = 14;
+  for (const ch of 'SLOPPANEL') {
+    cells.push([sx, sy, sx + 6, sy + 8]);
+    F7[ch].forEach((r, y) => {
+      for (let x = 0; x < 7; x++) if (r[x] === '#') {
+        const c = y === 0 ? (r[x - 1] === '#' ? C.sB : C.sH) : y < 5 ? C.sB : y === 5 ? ((x + y) % 2 ? C.sB : C.sM) : C.sM;
+        goo(sx + x, sy + y, c);
+        if (y === 8 && hash(sx + x, y) < 0.22) drips.push({ x: sx + x, y: sy + y + 1, max: 3 + Math.round(hash(sx + x, 9) * 12), over: false });
+      }
+    });
+    sx += 9;
+  }
+  const sbox = [lx + 37, sy - 1, sx, sy + 9];
+  /* Drips stretch and shrink; some reach the pool, and drops fall from their tips. */
+  for (const d of drips) {
+    const ph = hash(d.x, d.y) * 6.28, room = poolTop - d.y;
+    const len = Math.max(1, Math.min(d.over ? d.max : room, Math.round(d.max * (0.65 + 0.35 * Math.sin(t * 0.9 + ph)))));
+    for (let k = 0; k < len; k++) goo(d.x, d.y + k, k === 0 ? C.sB : C.sM);
+    const tip = d.y + len;
+    if (len >= 3 && !d.over) { goo(d.x, tip, C.sB); goo(d.x + 1, tip, C.sM); goo(d.x, tip + 1, C.sM); goo(d.x + 1, tip + 1, C.sD); }
+    if (!d.over && tip + 2 < poolTop) {
+      const period = 2.5 + hash(d.x, 11) * 3, u = ((t + ph) % period) / period;
+      if (u > 0.55) {
+        const fy = Math.round(tip + 2 + (u - 0.55) / 0.45 * (poolTop - tip - 2));
+        if (fy < poolTop - 1) { goo(d.x, fy, C.sH); goo(d.x, fy + 1, C.sB); }
+        else { goo(d.x - 1, poolTop - 2, C.sB); goo(d.x + 1, poolTop - 2, C.sB); goo(d.x, poolTop - 3, C.sH); }
+      }
+    }
+  }
+  /* The pool along the bottom: a wobbling surface, specks of light and bubbles that rise and pop. */
+  for (let x = 0; x < W; x++) {
+    const top = poolTop + Math.round(Math.sin(x * 0.35 + t * 2) * 0.7 + Math.sin(x * 0.13 - t * 1.3) * 0.6);
+    for (let y = top; y < H; y++) goo(x, y, y === top ? C.sB : y === top + 1 ? ((x + Math.floor(t * 4)) % 5 ? C.sM : C.sH) : y > H - 2 ? ((x + y) % 2 ? C.sD : C.sO) : y > H - 3 ? C.sD : C.sM);
+  }
+  for (let i = 0; i < Math.max(3, W / 40); i++) {
+    const bx = Math.floor(hash(i, 21) * W), period = 1.5 + hash(i, 22) * 2, u = ((t + hash(i, 23) * 9) % period) / period;
+    if (u < 0.7) { const by = poolTop - Math.round(u * 3); goo(bx, by - 1, C.sH); goo(bx - 1, by, C.sB); goo(bx + 1, by, C.sB); set(bx, by, C.sO); }
+  }
+  /* Outline, then two rings of pixel glow, around every sludge pixel. */
+  const ring = (d, test) => { const out = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!buf[y * W + x] && test(x, y)) out.push([x, y]); return out; };
+  const inBox = (x, y) => cells.some(([x0, y0, x1, y1]) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
+  for (const [x, y] of ring(1, (x, y) => isGoo(x - 1, y) || isGoo(x + 1, y) || isGoo(x, y - 1) || isGoo(x, y + 1))) set(x, y, inBox(x, y) ? C.ink : C.sO);
+  const near = (x, y, r) => { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (isGoo(x + i, y + j)) return true; return false; };
+  for (const [x, y] of ring(2, (x, y) => !inBox(x, y) && near(x, y, 2))) set(x, y, C.h1);
+  for (const [x, y] of ring(3, (x, y) => (x + y) % 2 === 0 && !inBox(x, y) && near(x, y, 3))) set(x, y, C.h2);
+  /* Behind the lettering, dark ink so the letters read. */
+  const lettered = (x, y) => { for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const c = get(x + i, y + j); if (c && c !== C.ink && c !== C.h1 && c !== C.h2) return true; } return false; };
+  for (const [x0, y0, x1, y1] of [tbox, sbox]) for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) if (!get(x, y) && lettered(x, y)) set(x, y, C.ink);
+  /* Paint. */
+  ctx.clearRect(0, 0, W, H); gctx.clearRect(0, 0, W, H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const c = buf[y * W + x];
+    if (c) { ctx.fillStyle = c; ctx.fillRect(x, y, 1, 1); }
+    if (mask[y * W + x]) { gctx.fillStyle = '#8dff3a'; gctx.fillRect(x, y, 1, 1); }
+  }
+  glow.style.opacity = (0.7 + 0.15 * Math.sin(t * 1.7)).toFixed(2);
+}
+function slopUpdate() {
+  const on = document.documentElement.dataset.theme === 'openttd';
+  clearInterval(timer); timer = null;
+  if (!on) return;
+  layout(); frame(tick / 12);
+  if (!still.matches) timer = setInterval(() => { if (!document.hidden) { tick++; frame(tick / 12); } }, 1000 / 12);
+}
+window.slopUpdate = slopUpdate;
+new MutationObserver(slopUpdate).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+window.addEventListener('resize', () => { if (timer || document.documentElement.dataset.theme === 'openttd') slopUpdate(); });
+still.addEventListener('change', slopUpdate);
 }
 
 /* ---------- wiring ---------- */
