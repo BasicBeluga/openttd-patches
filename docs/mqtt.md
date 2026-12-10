@@ -117,10 +117,14 @@ scroll to zoom; on touch, one finger pans and two fingers pinch and rotate; WASD
 Q/E turn, R resets. A slider exaggerates height, and "Colour by owner" tints rail and stations by
 company. Hovering shows what a tile is, its owner and the nearest town. It reads a live broker
 like the dashboard (`world.html?url=ws://host:9001&connect=1`), or the last snapshot in a
-recorded `mqtt.log`. Up to 512×512 the whole map is built in full detail. A bigger map is drawn
-as a coarse mesh (cells of up to 8×8 tiles, coloured by the mean of their tiles, so towns, forest
-and water still show), and when zoomed in, 64×64-tile chunks around the view are built in full
-detail, a few per frame, and dropped again when far away. A 4096×4096 map loads in about 3 s.
+recorded `mqtt.log`. Up to 512×512 the whole map is built in full detail. A bigger map has a
+coarse mesh of the whole map (cells of up to 8×8 tiles, coloured by the mean of their tiles, so
+towns, forest and water still show), and each 64×64-tile chunk near the camera is rebuilt with
+cells of 4, 2 or 1 tiles, chosen from its distance so a cell stays about 9 pixels on screen. The
+4- and 2-tile levels carry blocks as tall as the buildings under them and clumps for forest, so
+towns grow in as you zoom rather than appear at once; chunk edges hang short skirts that hide the
+cracks between levels, and a chunk only changes level once clearly past the threshold. Chunks are
+built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
 
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
