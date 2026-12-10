@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build 3D house models for world.html from the OpenGFX house sprites.
+"""Build 3D house models for the dashboard's 3D world view from the OpenGFX house sprites.
 
     python3 house_models.py OPENGFX_DIR [-o ../house_models.js] [--preview DIR]
 
