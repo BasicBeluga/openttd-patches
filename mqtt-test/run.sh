@@ -7,6 +7,8 @@
 #   company 3 (if present) uses scheduled dispatch instead (DISPATCH_DAYS=<period>, default 30).
 # Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
 # Set RAIL_AI=1 to add a RailTestAI company (passenger rail to a hub, with feeder buses) after the bus AIs.
+# Set SHARING_AI=1 to turn on road infrastructure sharing (with fees paid even in debt) and add a SharingTestAI
+#   company, whose buses use the other companies' bus stops, so it pays them sharing fees.
 # Set FREIGHT_AI=<n> to add n FreightTestAI companies (trucks between industries, following production chains).
 # Set CARGODIST_FREIGHT=<manual|asymmetric|symmetric> for the distribution of all other cargos (default: the config's, manual).
 # Set CFG=<file> to use another config next to test.cfg, e.g. CFG=steeltown.cfg (FIRS 5, Steeltown economy).
@@ -45,9 +47,10 @@ SUB=$!
 
 FIFO="$OUT/console.fifo"; rm -f "$FIFO"; mkfifo "$FIFO"
 FREIGHT="${FREIGHT_AI:-0}"
-if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; FREIGHT=0; else MAP_ARGS=(-G "$SEED"); fi
+if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; FREIGHT=0; SHARING_AI=0; else MAP_ARGS=(-G "$SEED"); fi
 RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
-TOTAL_AI=$((NUM_AI + RAIL + FREIGHT))
+SHARING=$([ "${SHARING_AI:-0}" = "1" ] && echo 1 || echo 0)
+TOTAL_AI=$((NUM_AI + RAIL + FREIGHT + SHARING))
 "$OPENTTD" -D -x -c "$HERE/$CFG_FILE" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 exec 3>"$FIFO"
@@ -70,6 +73,11 @@ fi
 for ((i = 0; i < NUM_AI; i++)); do cmd "start_ai BusTestAI"; sleep 1; done
 [ "$RAIL" = "1" ] && cmd "start_ai RailTestAI" && sleep 1
 for ((i = 0; i < FREIGHT; i++)); do cmd "start_ai FreightTestAI"; sleep 1; done
+if [ "$SHARING" = "1" ]; then
+  cmd "setting economy.infrastructure_sharing[1] 1"
+  cmd "setting economy.sharing_payment_in_debt 1"
+  cmd "start_ai SharingTestAI"; sleep 1
+fi
 if [ "${TIMETABLE:-0}" = "1" ]; then
   for ((i = 1; i <= TOTAL_AI; i++)); do
     cmd "company_setting $i vehicle.auto_timetable_by_default 1"

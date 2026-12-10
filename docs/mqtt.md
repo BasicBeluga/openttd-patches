@@ -25,8 +25,8 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/status` | out | `online` / `offline` (retained; `offline` is the last will) |
 | `<prefix>/out/gamescript` | out | JSON sent by the GameScript with `GSAdmin.Send()` |
 | `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
-| `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
-| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
+| `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts; which infrastructure sharing types are on, and per company the sharing fees paid and received this year (see Infrastructure sharing) |
+| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor); the infrastructure sharing fees each route paid since the previous fleet snapshot (see Infrastructure sharing) |
 | `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
 | `<prefix>/out/map/tiles` | out | retained; when the bridge connects, on `mqtt map` and at each year start: every tile's height and type, with towns, industries, companies and bridges (see below) |
 
@@ -156,6 +156,25 @@ industry sets such as FIRS. Figures are for the last complete month, as in the i
 A chain step is in use when an industry is supplied and its own output is carried on; `analyze.py`
 lists these.
 
+## Infrastructure sharing
+
+JGRPP infrastructure sharing lets companies use each other's track, roads, docks and airports for a
+fee. The game books the fees as their own expense types (sharing cost and sharing revenue).
+
+- `economy/monthly`: `infrastructure_sharing` says which types are on (`rail`, `road`, `water`, `air`),
+  and per company `sharing_ytd` has the fees it `paid` to and `received` from other companies this year,
+  from the company's finances. Like `profit_ytd`, these are zero in the January snapshot.
+- `fleet/monthly`: `sharing_fees` lists the fees paid since the previous fleet snapshot (the month
+  before), one entry per paying `company`, `route` (`-1` for vehicles without orders), infrastructure
+  `owner` and `station` (`-1` for track: trains pay per day on other companies' track), with the
+  `station_name` and the amount `paid`. Vehicles pay at stations while loading there.
+
+The per-route figures are counted by the bridge as fees are paid, while it is connected, and are not
+saved: fees paid before it connected are missing. They also differ slightly from the company totals,
+which the game books in whole money per small fee, rounding with one fractional remainder per company.
+A company whose cash is below its loan pays no fees unless `economy.sharing_payment_in_debt` is on.
+Vehicles whose orders are not non-stop also stop, and pay, at other companies' stations they pass.
+
 ## Line-guide diagrams: `lines_export.py`
 
 `mqtt-test/lines_export.py <mqtt.log or data.json> --out <folder>` writes one cargodist network
@@ -242,6 +261,8 @@ class MqttEcho extends GSController {
 
 - `ai/BusTestAI`: a minimal original test AI that runs bus services inside towns
   (stops, depot, buses, adding buses to busy lines).
+- All the test AIs give non-stop orders, so their vehicles only stop at the stations in their orders,
+  and on start convert any stopping orders left in a savegame to non-stop.
 - `ai/RailTestAI`: an original test AI for passenger rail with transfers. The largest town
   becomes a hub; up to three towns 30 to 90 tiles away get a single-track line to it with
   one train each. All hub platforms are joined into one station, so passengers change
@@ -259,6 +280,9 @@ class MqttEcho extends GSController {
   that produce something industries accept. At most 6 links start from raw producers; up to 14 in all.
   Default road vehicles can be refitted to NewGRF cargos of their cargo class (bulk, liquid, piece goods),
   so it needs no vehicle set; at start it logs the freight cargos and marks those with no truck.
+- `ai/SharingTestAI`: an original test AI for infrastructure sharing. It builds no stations: in up to
+  three towns where another company has two drive-through bus stops, it builds a depot and runs three
+  buses between them, so it pays road sharing fees at exactly those stops (`SHARING_AI=1`).
 - `game/MqttEcho`: the echo GameScript above.
 - `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
 - `steeltown.cfg`: the same map settings with FIRS Industries 5 in its Steeltown economy
@@ -296,6 +320,9 @@ Options for `run.sh`, as environment variables:
   The AIs are started while the game is paused so these settings are in place before they
   build anything.
 - `FREIGHT_AI=<n>`: add n FreightTestAI companies after the others.
+- `SHARING_AI=1`: turn on road infrastructure sharing and `economy.sharing_payment_in_debt` (the
+  test AIs take their full loan, so they would pay no fees otherwise), and add a SharingTestAI company
+  after the others. It starts its lines once the other companies have bus stops.
 - `CARGODIST_FREIGHT=<manual|asymmetric|symmetric>`: distribution type for all other cargos
   (`linkgraph.distribution_default`); left as configured (manual) when unset.
 - `CFG=<file>`: another config next to `test.cfg`, e.g. `CFG=steeltown.cfg`.
@@ -321,8 +348,13 @@ loading a game resets it to 100.
 
 It shows the game date, company and vehicle counts, total money and command count;
 a sortable routes table (vehicles, profit this year, last year and lifetime, profit per vehicle,
-average load, timetable mode, share of timetabled departures on time); for the selected route a string diagram over the last 30, 90 or 180 days with
-hover details per stop, load and revenue per stop, and a profitability table per vehicle.
+average load, timetable mode, share of timetabled departures on time, and infrastructure sharing fees
+paid this year when the log has them); for the selected route a string diagram over the last 30, 90 or 180 days with
+hover details per stop, load and revenue per stop, a profitability table per vehicle and,
+when the log has them, the infrastructure sharing fees the route paid this year per owner and station.
+The companies table adds sharing fees paid and received this year, an "Infrastructure sharing" tile shows
+which types are on and the fees paid this year, and "Sharing fees by line" lists the lines that paid the
+most, who they paid and where.
 For timetabled routes the string diagram adds a dashed line per vehicle where the timetable
 had it, and markers for scheduled dispatch slots; the stops table adds the timetabled travel
 and wait times and, per stop, the share of departures within a day of the timetable and

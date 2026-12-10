@@ -310,6 +310,7 @@ html[data-theme="openttd"]::-webkit-scrollbar-corner, html[data-theme="openttd"]
     <div class="tile"><div class="label">Vehicles</div><div class="value" id="k-vehicles">–</div></div>
     <div class="tile"><div class="label">Total company money</div><div class="value" id="k-money">–</div></div>
     <div class="tile"><div class="label">Commands seen</div><div class="value" id="k-cmds">–</div></div>
+    <div class="tile" title="Fees all companies paid each other this year for using another company's infrastructure"><div class="label">Infrastructure sharing</div><div class="value" id="k-sharing">–</div><div class="label" id="k-sharing-sub"></div></div>
   </section>
 
   <section class="grid">
@@ -329,6 +330,7 @@ html[data-theme="openttd"]::-webkit-scrollbar-corner, html[data-theme="openttd"]
         <div><h3>Stops</h3><div id="rd-stops" class="tablewrap"></div></div>
         <div><h3>Vehicle profitability</h3><div id="rd-vehicles" class="tablewrap"></div></div>
       </div>
+      <div id="rd-sharing-wrap"><h3>Infrastructure sharing fees</h3><p class="sub">Fees this route paid this year to use other companies' stations and track</p><div id="rd-sharing" class="tablewrap"></div></div>
     </div>
     <div class="card wide" id="cargo-card">
       <div class="rdhead"><div><h2>Cargo networks</h2><p class="sub" id="cn-sub">Cargodist link graph, monthly (<code>cargo/monthly</code>)</p></div><div class="seg" id="cn-cargo" role="group" aria-label="Cargo"></div></div>
@@ -343,7 +345,8 @@ html[data-theme="openttd"]::-webkit-scrollbar-corner, html[data-theme="openttd"]
         </div>
       </div>
     </div>
-    <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table" class="tablewrap"></div></div>
+    <div class="card wide"><h2>Companies</h2><p class="sub" id="table-sub">Latest monthly snapshot</p><div id="table" class="tablewrap"></div>
+      <div id="sharing-lines-wrap" hidden><h3>Sharing fees by line</h3><p class="sub">Which routes paid infrastructure sharing fees this year, and to whom. Counted by the MQTT bridge while it is connected, so they can differ from the company figures above: fees paid before it connected are missing, and the game rounds each small fee to whole money in its own totals.</p><div id="sharing-lines" class="tablewrap"></div></div></div>
     <div class="card wide">
       <h2>Event feed</h2><p class="sub">Newest first, last 200 events</p>
       <div class="feedctl" id="feedctl"></div>
@@ -364,7 +367,8 @@ const REMOVE_REASON = ['manual removal', 'auto-cleaned', 'bankrupt', 'merged'];
 let state;
 function resetState() {
   state = { status: null, snapshots: [], companies: new Map(), cmdCounts: new Map(), cmdTotal: 0, feed: [], date: null,
-    fleet: null, cargo: null, vev: new Map(), vevCount: 0, lastTick: 0, anchor: null };
+    fleet: null, cargo: null, vev: new Map(), vevCount: 0, lastTick: 0, anchor: null,
+    sharing: [], sharingSeen: false, routeNames: new Map() };
 }
 resetState();
 
@@ -418,7 +422,7 @@ function handle(topic, payload) {
         const prev = state.companies.get(c.company) || {};
         state.companies.set(c.company, { ...prev, name: c.name, is_ai: c.is_ai, removed: false });
       }
-      state.snapshots.push({ label: state.date, year: j.year, month: j.month, companies: j.companies });
+      state.snapshots.push({ label: state.date, year: j.year, month: j.month, sharing: j.infrastructure_sharing || null, companies: j.companies });
       if (state.snapshots.length > SNAP_MAX) state.snapshots.shift();
       break;
     }
@@ -444,6 +448,13 @@ function handle(topic, payload) {
     case 'fleet/monthly':
       if (!j) break;
       state.fleet = j;
+      for (const r of j.routes) state.routeNames.set(r.route, r.stops.map(x => x.name).join(' → ') || `Route ${r.route}`);
+      if (j.sharing_fees) {
+        /* The fees in a snapshot were paid during the month before it */
+        state.sharingSeen = true;
+        const year = j.month === 1 ? j.year - 1 : j.year;
+        for (const e of j.sharing_fees) state.sharing.push({ ...e, year });
+      }
       if (j.tick > state.lastTick) state.lastTick = j.tick;
       state.anchor = { tick: j.tick, date: j.date };
       break;
@@ -631,8 +642,10 @@ function table() {
   $('table-sub').textContent = `Latest monthly snapshot: ${last.label}`;
   const veh = c => Object.values(c.vehicles).reduce((a, b) => a + b, 0);
   const st = c => Object.values(c.stations).reduce((a, b) => a + b, 0);
-  $('table').innerHTML = `<table><thead><tr><th>Company</th><th>Money</th><th>Loan</th><th>Profit this year</th><th>Income last quarter</th><th>Company value</th><th>Vehicles</th><th>Stations</th></tr></thead><tbody>` +
-    last.companies.map(c => `<tr><td><i class="swatch" style="background:${colorVar(c.company)}"></i> ${esc(c.name)}${c.is_ai ? ' <span class="muted">AI</span>' : ''}</td><td>${full(c.money)}</td><td>${full(c.loan)}</td><td>${full(c.profit_ytd)}</td><td>${full(c.last_quarter ? c.last_quarter.income : 0)}</td><td>${full(c.company_value)}</td><td>${veh(c)}</td><td>${st(c)}</td></tr>`).join('') +
+  /* sharing_ytd is missing from logs recorded before it was added */
+  const shr = (c, k) => c.sharing_ytd ? full(c.sharing_ytd[k]) : '–';
+  $('table').innerHTML = `<table><thead><tr><th>Company</th><th>Money</th><th>Loan</th><th>Profit this year</th><th>Income last quarter</th><th>Company value</th><th title="Infrastructure sharing fees paid to other companies this year">Sharing paid</th><th title="Infrastructure sharing fees received from other companies this year">Sharing received</th><th>Vehicles</th><th>Stations</th></tr></thead><tbody>` +
+    last.companies.map(c => `<tr><td><i class="swatch" style="background:${colorVar(c.company)}"></i> ${esc(c.name)}${c.is_ai ? ' <span class="muted">AI</span>' : ''}</td><td>${full(c.money)}</td><td>${full(c.loan)}</td><td>${full(c.profit_ytd)}</td><td>${full(c.last_quarter ? c.last_quarter.income : 0)}</td><td>${full(c.company_value)}</td><td>${shr(c, 'paid')}</td><td>${shr(c, 'received')}</td><td>${veh(c)}</td><td>${st(c)}</td></tr>`).join('') +
     `</tbody></table>`;
 }
 
@@ -649,6 +662,18 @@ function kpis() {
   $('k-vehicles').textContent = last ? full(last.companies.reduce((a, c) => a + Object.values(c.vehicles).reduce((x, y) => x + y, 0), 0)) : '–';
   $('k-money').textContent = last ? compact(last.companies.reduce((a, c) => a + c.money, 0)) : '–';
   $('k-cmds').textContent = state.cmdTotal ? full(state.cmdTotal) : '–';
+  sharingKpi(last);
+}
+
+function sharingKpi(last) {
+  const val = $('k-sharing'), sub = $('k-sharing-sub');
+  if (!last || !last.sharing) { val.textContent = '–'; sub.textContent = last ? 'Not in this log' : ''; return; }
+  const on = Object.entries(last.sharing).filter(([, v]) => v).map(([k]) => k[0].toUpperCase() + k.slice(1));
+  if (!on.length) { val.textContent = 'Off'; sub.textContent = 'No sharing enabled'; return; }
+  /* Fees move between companies, so total paid and total received should match; show the amount that changed hands */
+  const paid = last.companies.reduce((a, c) => a + (c.sharing_ytd ? c.sharing_ytd.paid : 0), 0);
+  val.textContent = compact(paid);
+  sub.textContent = `Paid this year · ${on.join(', ')}`;
 }
 
 /* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
@@ -701,6 +726,7 @@ function routeRows() {
       per_vehicle: vs.length ? sum('profit_last_year') / vs.length : 0,
       load: occ.length ? occ.reduce((a, s) => a + s.occupancy, 0) / occ.length : -1,
       mode: timetableMode(r, vs), ...punctuality(r.route),
+      sharing: sharingThisYear().filter(e => e.route === r.route).reduce((a, e) => a + e.paid, 0),
     };
   });
 }
@@ -739,12 +765,14 @@ function routesTable() {
   }
   const cols = [['name', 'Route'], ['vehicles', 'Vehicles'], ['profit_this_year', 'Profit this year'], ['profit_last_year', 'Profit last year'],
     ['profit_lifetime', 'Lifetime profit'], ['per_vehicle', 'Per vehicle, last year'], ['load', 'Avg load'], ['mode', 'Timetable'], ['on_time', 'On time']];
+  if (state.sharingSeen) cols.push(['sharing', 'Sharing paid']);
   const th = cols.map(([k, label]) => `<th><button class="sortbtn" data-k="${k}" aria-sort="${ui.sort === k ? (ui.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${label}${ui.sort === k ? (ui.sortDir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('');
   host.innerHTML = `<table class="routes"><thead><tr>${th}</tr></thead><tbody>` + rows.map(x =>
     `<tr data-r="${x.r.route}" class="${x.r.route === ui.route ? 'sel' : ''}" tabindex="0"><td class="rname"><i class="swatch" style="background:${colorVar(x.r.company)}"></i> ${esc(x.name)}</td>` +
     `<td>${x.vehicles}</td><td class="${x.profit_this_year < 0 ? 'neg' : ''}">${full(x.profit_this_year)}</td><td class="${x.profit_last_year < 0 ? 'neg' : ''}">${full(x.profit_last_year)}</td>` +
     `<td class="${x.profit_lifetime < 0 ? 'neg' : ''}">${full(x.profit_lifetime)}</td><td class="${x.per_vehicle < 0 ? 'neg' : ''}">${full(x.per_vehicle)}</td><td>${x.load < 0 ? '–' : Math.round(x.load) + '%'}</td><td>${x.mode}</td>` +
-    `<td title="${x.tt_n} timetabled departures in the last ${ui.windowDays} days; mean ${fmtLate(x.avg_late)}">${x.on_time < 0 ? '–' : Math.round(x.on_time) + '%'}</td></tr>`).join('') +
+    `<td title="${x.tt_n} timetabled departures in the last ${ui.windowDays} days; mean ${fmtLate(x.avg_late)}">${x.on_time < 0 ? '–' : Math.round(x.on_time) + '%'}</td>` +
+    (state.sharingSeen ? `<td title="Infrastructure sharing fees this route paid this year">${full(x.sharing)}</td>` : '') + '</tr>').join('') +
     '</tbody></table>';
   host.querySelectorAll('.sortbtn').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.k;
@@ -945,6 +973,51 @@ function renderRoutes() {
   loadProfile($('rd-profile'), row);
   $('rd-stops').innerHTML = stopTable(row);
   $('rd-vehicles').innerHTML = vehicleTable(row);
+  $('rd-sharing-wrap').hidden = !state.sharingSeen;
+  if (state.sharingSeen) $('rd-sharing').innerHTML = routeSharingTable(row);
+}
+
+/* ---------- infrastructure sharing fees per line (fleet/monthly sharing_fees) ---------- */
+/* Entries of the latest year in the log: fees are attributed to the month they were paid in */
+function sharingThisYear() {
+  if (!state.sharing.length) return [];
+  const year = state.sharing[state.sharing.length - 1].year;
+  return state.sharing.filter(e => e.year === year);
+}
+const routeName = id => id < 0 ? 'Vehicles without orders' : (state.routeNames.get(id) || `Route ${id}`);
+const bar = (v, max) => `<span class="hbar"><i style="width:${(100 * Math.max(0, v) / (max || 1)).toFixed(1)}%"></i></span><span class="bv">${full(v)}</span>`;
+const whereName = e => e.station < 0 ? 'Track' : (e.station_name || `Station #${e.station}`);
+/* Sum entries by a key function, largest first */
+function sumBy(entries, keyFn) {
+  const m = new Map();
+  for (const e of entries) {
+    const k = keyFn(e);
+    const cur = m.get(k) || { e, paid: 0 };
+    cur.paid += e.paid;
+    m.set(k, cur);
+  }
+  return [...m.values()].sort((a, b) => b.paid - a.paid);
+}
+function routeSharingTable(row) {
+  const rows = sumBy(sharingThisYear().filter(e => e.route === row.r.route), e => `${e.owner}/${e.station}`);
+  if (!rows.length) return '<div class="empty">No sharing fees paid this year</div>';
+  const max = rows[0].paid;
+  return '<table><thead><tr><th>Paid to</th><th>Where</th><th class="barcol">Paid this year</th></tr></thead><tbody>' +
+    rows.map(({ e, paid }) => `<tr><td><i class="swatch" style="background:${colorVar(e.owner)}"></i> ${esc(companyName(e.owner))}</td><td>${esc(whereName(e))}</td>` +
+      `<td class="barcol">${bar(paid, max)}</td></tr>`).join('') + '</tbody></table>';
+}
+function sharingLines() {
+  $('sharing-lines-wrap').hidden = !state.sharingSeen;
+  if (!state.sharingSeen) return;
+  const rows = sumBy(sharingThisYear(), e => `${e.company}/${e.route}/${e.owner}`);
+  if (!rows.length) { $('sharing-lines').innerHTML = '<div class="empty">No sharing fees paid this year</div>'; return; }
+  const max = rows[0].paid;
+  $('sharing-lines').innerHTML = '<table><thead><tr><th>Line</th><th>Paid by</th><th>Paid to</th><th title="Stations and track where the fees were paid">Where</th><th class="barcol">Paid this year</th></tr></thead><tbody>' +
+    rows.slice(0, 15).map(({ e, paid }) => {
+      const where = sumBy(sharingThisYear().filter(x => x.company === e.company && x.route === e.route && x.owner === e.owner), x => x.station).map(x => whereName(x.e)).join(', ');
+      return `<tr><td>${esc(routeName(e.route))}</td><td><i class="swatch" style="background:${colorVar(e.company)}"></i> ${esc(companyName(e.company))}</td>` +
+        `<td><i class="swatch" style="background:${colorVar(e.owner)}"></i> ${esc(companyName(e.owner))}</td><td>${esc(where)}</td><td class="barcol">${bar(paid, max)}</td></tr>`;
+    }).join('') + '</tbody></table>' + (rows.length > 15 ? `<p class="sub">Top 15 of ${rows.length}</p>` : '');
 }
 
 
@@ -1509,6 +1582,7 @@ function render() {
   lineChart($('ch-income'), $('lg-income'), seriesFor(c => c.last_quarter ? c.last_quarter.income : 0), compact);
   barChart($('ch-cmds'));
   table();
+  sharingLines();
   renderRoutes();
   cargoNetwork();
   feed();

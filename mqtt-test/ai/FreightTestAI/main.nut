@@ -226,8 +226,8 @@ function FreightTestAI::BuildTruck(link, share)
 		return null;
 	}
 	if (share == null) {
-		AIOrder.AppendOrder(v, link.pickup, AIOrder.OF_FULL_LOAD_ANY);
-		AIOrder.AppendOrder(v, link.drop, AIOrder.OF_UNLOAD | AIOrder.OF_NO_LOAD);
+		AIOrder.AppendOrder(v, link.pickup, AIOrder.OF_NON_STOP_INTERMEDIATE | AIOrder.OF_FULL_LOAD_ANY);
+		AIOrder.AppendOrder(v, link.drop, AIOrder.OF_NON_STOP_INTERMEDIATE | AIOrder.OF_UNLOAD | AIOrder.OF_NO_LOAD);
 	} else {
 		AIOrder.ShareOrders(v, share);
 	}
@@ -411,6 +411,26 @@ function FreightTestAI::ReportChains()
 
 /* ---------- main ---------- */
 
+/*
+ * Make every station order of this company's vehicles non-stop, so vehicles only stop at the
+ * stations in their orders. Games saved before the AI gave non-stop orders still hold stopping
+ * orders, under which road vehicles and trains also stop at every station they pass, including
+ * other companies' stations (paying infrastructure sharing fees there when sharing is enabled).
+ */
+function FreightTestAI::MakeOrdersNonStop()
+{
+	local changed = 0;
+	foreach (v, _ in AIVehicleList()) {
+		for (local i = 0; i < AIOrder.GetOrderCount(v); i++) {
+			if (!AIOrder.IsGotoStationOrder(v, i)) continue;
+			local flags = AIOrder.GetOrderFlags(v, i);
+			if ((flags & AIOrder.OF_NON_STOP_INTERMEDIATE) != 0) continue;
+			if (AIOrder.SetOrderFlags(v, i, flags | AIOrder.OF_NON_STOP_INTERMEDIATE)) changed++;
+		}
+	}
+	if (changed > 0) AILog.Info("Made " + changed + " orders non-stop");
+}
+
 function FreightTestAI::Start()
 {
 	if (AICompany.GetName(AICompany.COMPANY_SELF).find("FreightTest") == null) {
@@ -419,6 +439,7 @@ function FreightTestAI::Start()
 	}
 	foreach (rt, _ in AIRoadTypeList(AIRoad.ROADTRAMTYPES_ROAD)) { this.road_type = rt; break; }
 	AIRoad.SetCurrentRoadType(this.road_type);
+	this.MakeOrdersNonStop();
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 	AICompany.SetAutoRenewStatus(true);
 

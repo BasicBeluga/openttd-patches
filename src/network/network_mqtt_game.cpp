@@ -42,6 +42,7 @@
 
 #include <map>
 #include <set>
+#include <tuple>
 #include <vector>
 #include <chrono>
 #include <mutex>
@@ -110,6 +111,51 @@ static std::unordered_map<uint32_t, int64_t> _mqtt_stop_income;
 static void MqttPublishJson(std::string_view subtopic, const nlohmann::json &j)
 {
 	NetworkMqttPublish(subtopic, j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
+/**
+ * Infrastructure sharing fees paid since the last fleet snapshot, as money fractions (shifted 8 bits to the left),
+ * keyed by paying company, route (-1 without orders), infrastructure owner and station (-1 for track).
+ * Bridge bookkeeping only: counts while the bridge is connected, reset with each fleet snapshot.
+ */
+static std::map<std::tuple<uint16_t, int64_t, uint16_t, int64_t>, int64_t> _mqtt_sharing_fees;
+
+/**
+ * A vehicle paid an infrastructure sharing fee to another company.
+ * @param v The vehicle that paid.
+ * @param infra_owner The company that owns the infrastructure.
+ * @param station The station used, or StationID::Invalid() for track.
+ * @param cost_fract Amount paid as money fraction (shifted 8 bits to the left).
+ */
+void NetworkMqttSharingFee(const Vehicle *v, uint16_t infra_owner, uint32_t station, int64_t cost_fract)
+{
+	if (!NetworkMqttIsActive()) return;
+	const int64_t st = station == StationID::Invalid().base() ? -1 : static_cast<int64_t>(station);
+	_mqtt_sharing_fees[{v->owner.base(), MqttRouteID(v), infra_owner, st}] += cost_fract;
+}
+
+/** Sharing fees paid since the last fleet snapshot, one entry per route, owner and station; then start a new period. */
+static nlohmann::json MqttTakeSharingFees()
+{
+	nlohmann::json fees = nlohmann::json::array();
+	for (const auto &[key, fract] : _mqtt_sharing_fees) {
+		const auto &[payer, route, owner, station] = key;
+		const int64_t paid = fract >> 8;
+		if (paid == 0) continue;
+		nlohmann::json e = {
+			{"company", payer},
+			{"route", route},
+			{"owner", owner},
+			{"station", station},
+			{"paid", paid},
+		};
+		if (station >= 0 && Station::IsValidID(static_cast<StationID::BaseType>(station))) {
+			e["station_name"] = GetString(STR_STATION_NAME, StationID(static_cast<StationID::BaseType>(station)));
+		}
+		fees.push_back(std::move(e));
+	}
+	_mqtt_sharing_fees.clear();
+	return fees;
 }
 
 /** A vehicle starts loading at a station. */
@@ -244,6 +290,8 @@ void NetworkMqttPublishFleet()
 		{"day_length_factor", DayLengthFactor()},
 		{"vehicles", std::move(vehicles)},
 		{"routes", std::move(routes)},
+		/* Infrastructure sharing fees paid since the previous fleet snapshot (or since the bridge connected). */
+		{"sharing_fees", MqttTakeSharingFees()},
 	});
 }
 
