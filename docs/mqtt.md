@@ -304,6 +304,15 @@ class MqttEcho extends GSController {
   wait for the next input (`game_speed` only took effect when the run ended).
 - `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
   Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
+- `preview_data.py <mqtt.log or data.json> --out <file>`: cuts a recording down to what the dashboard
+  draws (status, the monthly economy, fleet and cargo snapshots, vehicle events; `--industry` keeps
+  `industry/monthly`). `--until <YYYY-MM-DD>` drops everything dated later, `--months <n>` keeps the last
+  n snapshots. A `.json` name writes `[topic, payload]` pairs, as `lines_export.py` reads; any other name
+  writes a log for the dashboard's "Load mqtt.log".
+- `green_co_1969.json`: a sample from a player's save (Green & Co., 14 Aug 1969, day length 20; three
+  companies, 76 routes, 376 vehicles), recorded with `ALLOW_MISSING_NEWGRF=1` as its 92 NewGRFs were not
+  available. Only the 1 Sep 1969 snapshot and the first days' vehicle events are kept
+  (`--until 1969-09-01`): after that its vehicles had stopped.
 
 Options for `run.sh`, as environment variables:
 
@@ -312,7 +321,13 @@ Options for `run.sh`, as environment variables:
   `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
   so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
   month is about one real minute.
-- `LOAD=<savegame>`: resume a saved map instead of generating one.
+- `LOAD=<savegame>`: resume a saved map instead of generating one. A save written while paused
+  is unpaused.
+- `ALLOW_MISSING_NEWGRF=1`: with `LOAD`, load a save even if some of its NewGRFs are not present.
+  It sets `OPENTTD_ALLOW_MISSING_NEWGRF` for the server, which then loads the save as single player
+  does, with the missing NewGRFs disabled, and without the error pause that a dedicated server can't
+  leave. Clients can't join such a server, and vehicles, cargos and industries from the missing
+  NewGRFs may stop working: the first monthly snapshot is the one to trust.
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
 - `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
   (default `symmetric`), set before the AIs start.
