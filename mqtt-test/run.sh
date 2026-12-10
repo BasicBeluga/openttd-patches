@@ -7,6 +7,8 @@
 #   company 3 (if present) uses scheduled dispatch instead (DISPATCH_DAYS=<period>, default 30).
 # Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
 # Set RAIL_AI=1 to add a RailTestAI company (passenger rail to a hub, with feeder buses) after the bus AIs.
+# Set SHARING_AI=1 to turn on road infrastructure sharing (with fees paid even in debt) and add a SharingTestAI
+#   company, whose buses use the other companies' bus stops, so it pays them sharing fees.
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -23,9 +25,10 @@ mosquitto_sub -v -t 'openttd/#' > "$OUT/mqtt.log" 2>&1 &
 SUB=$!
 
 FIFO="$OUT/console.fifo"; rm -f "$FIFO"; mkfifo "$FIFO"
-if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; else MAP_ARGS=(-G "$SEED"); fi
+if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; SHARING_AI=0; else MAP_ARGS=(-G "$SEED"); fi
 RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
-TOTAL_AI=$((NUM_AI + RAIL))
+SHARING=$([ "${SHARING_AI:-0}" = "1" ] && echo 1 || echo 0)
+TOTAL_AI=$((NUM_AI + RAIL + SHARING))
 "$OPENTTD" -D -x -c "$HERE/test.cfg" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 exec 3>"$FIFO"
@@ -40,6 +43,11 @@ echo "setting linkgraph.distribution_pax $DIST" >&3
 echo "setting linkgraph.distribution_mail $DIST" >&3
 for ((i = 0; i < NUM_AI; i++)); do echo "start_ai BusTestAI" >&3; sleep 1; done
 [ "$RAIL" = "1" ] && echo "start_ai RailTestAI" >&3 && sleep 1
+if [ "$SHARING" = "1" ]; then
+  echo "setting economy.infrastructure_sharing[1] 1" >&3
+  echo "setting economy.sharing_payment_in_debt 1" >&3
+  echo "start_ai SharingTestAI" >&3; sleep 1
+fi
 if [ "${TIMETABLE:-0}" = "1" ]; then
   for ((i = 1; i <= TOTAL_AI; i++)); do
     echo "company_setting $i vehicle.auto_timetable_by_default 1" >&3

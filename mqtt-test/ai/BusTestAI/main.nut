@@ -18,6 +18,26 @@ class BusTestAI extends AIController {
 	}
 }
 
+/*
+ * Make every station order of this company's vehicles non-stop, so vehicles only stop at the
+ * stations in their orders. Games saved before the AI gave non-stop orders still hold stopping
+ * orders, under which road vehicles and trains also stop at every station they pass, including
+ * other companies' stations (paying infrastructure sharing fees there when sharing is enabled).
+ */
+function BusTestAI::MakeOrdersNonStop()
+{
+	local changed = 0;
+	foreach (v, _ in AIVehicleList()) {
+		for (local i = 0; i < AIOrder.GetOrderCount(v); i++) {
+			if (!AIOrder.IsGotoStationOrder(v, i)) continue;
+			local flags = AIOrder.GetOrderFlags(v, i);
+			if ((flags & AIOrder.OF_NON_STOP_INTERMEDIATE) != 0) continue;
+			if (AIOrder.SetOrderFlags(v, i, flags | AIOrder.OF_NON_STOP_INTERMEDIATE)) changed++;
+		}
+	}
+	if (changed > 0) AILog.Info("Made " + changed + " orders non-stop");
+}
+
 function BusTestAI::Start()
 {
 	/* Keep the existing name when resumed from a savegame. */
@@ -33,6 +53,7 @@ function BusTestAI::Start()
 		if (AICargo.HasCargoClass(c, AICargo.CC_PASSENGERS)) { this.pax = c; break; }
 	}
 
+	this.MakeOrdersNonStop();
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 
 	while (true) {
@@ -177,9 +198,9 @@ function BusTestAI::AddBus(line)
 	local v = AIVehicle.BuildVehicle(line.depot, this.engine);
 	if (!AIVehicle.IsValidVehicle(v)) return false;
 	if (line.vehicles.len() == 0) {
-		AIOrder.AppendOrder(v, line.a, AIOrder.OF_NONE);
-		AIOrder.AppendOrder(v, line.b, AIOrder.OF_NONE);
-		if (line.c != null) AIOrder.AppendOrder(v, line.c, AIOrder.OF_NONE);
+		AIOrder.AppendOrder(v, line.a, AIOrder.OF_NON_STOP_INTERMEDIATE);
+		AIOrder.AppendOrder(v, line.b, AIOrder.OF_NON_STOP_INTERMEDIATE);
+		if (line.c != null) AIOrder.AppendOrder(v, line.c, AIOrder.OF_NON_STOP_INTERMEDIATE);
 	} else {
 		AIOrder.ShareOrders(v, line.vehicles[0]);
 	}
