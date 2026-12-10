@@ -19,3 +19,5 @@ docs/source/*
 /grf-pipeline/assets/*/.merged.json
 /grf-pipeline/verify/out
 /grf-pipeline/verify/newgrf
+/grf-pipeline/verify/crash-*
+/grf-pipeline/**/__pycache__

@@ -24,7 +24,9 @@ cp "$HERE/../out/pipeline.grf" "$HERE/newgrf/"
 
 Xvfb "$DISPLAY_NUM" -screen 0 1280x800x24 >/dev/null 2>&1 &
 XVFB=$!
-trap 'kill $GAME $XVFB 2>/dev/null || true' EXIT
+# Stop the game before the X server (with the X server gone first, the game aborts and writes a crash log).
+# SIGKILL: in a running game SIGTERM only opens the "quit?" dialog, and there is nothing to save.
+trap 'kill -KILL $GAME 2>/dev/null; wait $GAME 2>/dev/null; kill $XVFB 2>/dev/null || true' EXIT
 export DISPLAY="$DISPLAY_NUM"
 sleep 1
 
