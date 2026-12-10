@@ -173,7 +173,7 @@ def main(argv: list[str]) -> int:
 		kind = "rail" if vs and vs[0]["type"] == "train" else "road"
 		stops = r["stops"]
 		owner = names.get(r["company"], f"Company {r['company'] + 1}")
-		title = f"{owner}: {stops[0]['name']} – {stops[-1]['name'] if len(stops) == 2 else stops[1]['name'] + ' loop'}"
+		title = f"{owner}: " + (r.get("name") or f"{stops[0]['name']} – {stops[-1]['name'] if len(stops) == 2 else stops[1]['name'] + ' loop'}")
 		doc_id = slug(f"{owner}-{r['route']}")
 		stop_ids, rows, sections, segs = [], [], [], []
 		n_links = len(stops) if kind == "road" else len(stops) - 1

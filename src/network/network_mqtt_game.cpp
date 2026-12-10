@@ -11,6 +11,7 @@
 #include "network_mqtt.h"
 #include "../vehicle_base.h"
 #include "../order_base.h"
+#include "../group.h"
 #include "../station_base.h"
 #include "../strings_func.h"
 #include "../date_func.h"
@@ -209,6 +210,7 @@ void NetworkMqttPublishFleet()
 			{"type", MqttVehicleTypeName(v->type)},
 			{"name", GetString(STR_VEHICLE_NAME, v->index)},
 			{"route", MqttRouteID(v)},
+			{"group", Group::IsValidID(v->group_id) ? static_cast<int64_t>(v->group_id.base()) : -1},
 			{"profit_this_year", static_cast<int64_t>(v->GetDisplayProfitThisYear())},
 			{"profit_last_year", static_cast<int64_t>(v->GetDisplayProfitLastYear())},
 			{"profit_lifetime", static_cast<int64_t>(v->GetDisplayProfitLifetime())}, // JGRPP
@@ -269,9 +271,18 @@ void NetworkMqttPublishFleet()
 		}
 
 		const Vehicle *first = ol->GetFirstSharedVehicle();
+		/* The route's line name: the name of the group its vehicles are in, when they share one that has a name. */
+		const Group *g = first != nullptr ? Group::GetIfValid(first->group_id) : nullptr;
+		if (g != nullptr) {
+			for (const Vehicle *u = first; u != nullptr; u = u->NextShared()) {
+				if (u->group_id != g->index) { g = nullptr; break; }
+			}
+		}
 		routes.push_back({
 			{"route", ol->index.base()},
 			{"company", first != nullptr ? first->owner.base() : 0},
+			{"name", g != nullptr && !g->name.empty() ? nlohmann::json(g->name) : nlohmann::json(nullptr)},
+			{"group", g != nullptr ? static_cast<int64_t>(g->index.base()) : -1},
 			{"vehicles", ol->GetNumVehicles()},
 			{"timetable_complete", ol->IsCompleteTimetable()},
 			{"timetable_duration", static_cast<int64_t>(ol->GetTimetableDurationIncomplete())},

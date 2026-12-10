@@ -105,6 +105,7 @@ table.routes tbody tr:hover td { background: color-mix(in srgb, var(--series-1) 
 table.routes tbody tr.sel td { background: color-mix(in srgb, var(--series-1) 12%, transparent); }
 table.routes tbody tr:focus-visible { outline: 2px solid var(--series-1); outline-offset: -2px; }
 td.rname { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+td.rname .rpath { display: block; color: var(--text-secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sortbtn { all: unset; cursor: pointer; color: var(--text-secondary); font-weight: 500; }
 .sortbtn:focus-visible { outline: 2px solid var(--series-1); border-radius: 3px; }
 .rdhead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: flex-start; }
@@ -469,7 +470,7 @@ function handle(topic, payload) {
     case 'fleet/monthly':
       if (!j) break;
       state.fleet = j;
-      for (const r of j.routes) state.routeNames.set(r.route, r.stops.map(x => x.name).join(' → ') || `Route ${r.route}`);
+      for (const r of j.routes) state.routeNames.set(r.route, routeTitle(r));
       if (j.sharing_fees) {
         /* The fees in a snapshot were paid during the month before it */
         state.sharingSeen = true;
@@ -750,6 +751,9 @@ const fmtDay = d => d ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : '';
 const fmtDate = d => d ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` : '';
 const stationName = id => { for (const r of (state.fleet ? state.fleet.routes : [])) for (const s of r.stops) if (s.station === id) return s.name; return `Station ${id}`; };
 
+/* A route's stops in order, and its title: the line name the company gave it (its vehicles' group), else its stops. */
+const stopsPath = r => r.stops.map(s => s.name).join(' → ');
+const routeTitle = r => r.name || stopsPath(r) || `Route ${r.route}`;
 function routeRows() {
   if (!state.fleet) return [];
   const byRoute = new Map();
@@ -763,7 +767,7 @@ function routeRows() {
     const sum = k => vs.reduce((a, v) => a + v[k], 0);
     const occ = r.stops.filter(s => s.occupancy >= 0);
     return {
-      r, vs, name: r.stops.map(s => s.name).join(' → ') || `Route ${r.route}`,
+      r, vs, name: routeTitle(r), path: r.name ? stopsPath(r) : '',
       vehicles: vs.length,
       profit_this_year: sum('profit_this_year'), profit_last_year: sum('profit_last_year'), profit_lifetime: sum('profit_lifetime'),
       per_vehicle: vs.length ? sum('profit_last_year') / vs.length : 0,
@@ -814,7 +818,7 @@ function routesTable() {
   if (state.sharingSeen) cols.push(['sharing', 'Sharing paid']);
   const th = cols.map(([k, label]) => `<th><button class="sortbtn" data-k="${k}" aria-sort="${ui.sort === k ? (ui.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${label}${ui.sort === k ? (ui.sortDir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('');
   host.innerHTML = `<table class="routes"><thead><tr>${th}</tr></thead><tbody>` + rows.map(x =>
-    `<tr data-r="${x.r.route}" class="${x.r.route === ui.route ? 'sel' : ''}" tabindex="0"><td class="rname"><i class="swatch" style="background:${colorVar(x.r.company)}"></i> ${esc(x.name)}</td>` +
+    `<tr data-r="${x.r.route}" class="${x.r.route === ui.route ? 'sel' : ''}" tabindex="0"><td class="rname" title="${esc(x.path || x.name)}"><i class="swatch" style="background:${colorVar(x.r.company)}"></i> ${esc(x.name)}${x.path ? `<span class="rpath">${esc(x.path)}</span>` : ''}</td>` +
     `<td>${x.vehicles}</td><td class="${x.profit_this_year < 0 ? 'neg' : ''}">${full(x.profit_this_year)}</td><td class="${x.profit_last_year < 0 ? 'neg' : ''}">${full(x.profit_last_year)}</td>` +
     `<td class="${x.profit_lifetime < 0 ? 'neg' : ''}">${full(x.profit_lifetime)}</td><td class="${x.per_vehicle < 0 ? 'neg' : ''}">${full(x.per_vehicle)}</td><td>${x.load < 0 ? '–' : Math.round(x.load) + '%'}</td><td>${x.mode}</td>` +
     `<td title="${x.tt_n} timetabled departures in the last ${ui.windowDays} days; mean ${fmtLate(x.avg_late)}">${x.on_time < 0 ? '–' : Math.round(x.on_time) + '%'}</td>` +
@@ -1007,7 +1011,7 @@ function renderRoutes() {
   $('route-detail').hidden = false;
   $('rd-title').textContent = row.name;
   const f = state.fleet;
-  $('rd-sub').textContent = `${companyName(row.r.company)} · ${row.vehicles} vehicles · ${row.r.stops.length} stops` +
+  $('rd-sub').textContent = (row.path ? row.path + ' · ' : '') + `${companyName(row.r.company)} · ${row.vehicles} vehicles · ${row.r.stops.length} stops` +
     (f && f.day_length_factor > 1 ? ` · day length ×${f.day_length_factor}` : '') +
     ` · timetable: ${row.mode.toLowerCase()}` + (row.r.timetable_complete ? `, ${fmtDays(row.r.timetable_duration)} round trip` : '') +
     (row.r.dispatch_schedules || []).map(sc => `, dispatch every ${fmtDays(sc.duration / Math.max(1, sc.slots.length))}`).join('');
@@ -1068,8 +1072,8 @@ function sharingLines() {
 
 
 /* ---------- lines: company filter and the highlighted route ---------- */
-/* A line's name: first stop – last stop, or "first – second loop" for a road loop. */
-const lineLabel = (names, rail) => `${names[0]} – ${names.length === 2 || rail ? names[names.length - 1] : names[1] + ' loop'}`;
+/* A line's name: the name its company gave it, else first stop – last stop, or "first – second loop" for a road loop. */
+const lineLabel = (names, rail, name) => name || `${names[0]} – ${names.length === 2 || rail ? names[names.length - 1] : names[1] + ' loop'}`;
 const lineKind = (type, c) => type === 'train' ? 'Rail' : type === 'road' ? (c && c.label === 'PASS' ? 'Bus' : 'Road') : type === 'ship' ? 'Ship' : type === 'aircraft' ? 'Air' : 'Line';
 function hlRoute() { return ui.hl === null || !state.fleet ? null : state.fleet.routes.find(r => r.route === ui.hl) || null; }
 /* Highlight a route on the network map (null: none); it also becomes the route inspected above. */
@@ -1109,7 +1113,8 @@ function mapLines(c) {
   return state.fleet.routes.filter(r => r.stops.length >= 2 && r.stops.every(s => graphOf.has(s.station))).map(r => ({
     route: r.route, company: r.company, graph: graphOf.get(r.stops[0].station), stops: r.stops.length,
     kind: lineKind(type.get(r.route), c), rail: type.get(r.route) === 'train',
-    label: lineLabel(r.stops.map(s => s.name), type.get(r.route) === 'train'),
+    label: lineLabel(r.stops.map(s => s.name), type.get(r.route) === 'train', r.name),
+    named: !!r.name, path: r.name ? stopsPath(r) : '',
     vehicles: count.get(r.route) || 0, profit: profit.get(r.route) || 0,
   })).sort((a, b) => a.company - b.company || b.rail - a.rail || a.graph - b.graph || a.label.localeCompare(b.label));
 }
@@ -1125,7 +1130,7 @@ function lineBar(c) {
     `<span class="stepper"><button id="cn-prev" aria-label="Previous line" title="Previous line"${dis}>◀</button>` +
     `<select id="cn-line" aria-label="Highlight a line"${dis}><option value="">${lines.length ? `Highlight a line… (${lines.length})` : 'No lines'}</option>${lines.map(opt).join('')}</select>` +
     `<button id="cn-next" aria-label="Next line" title="Next line"${dis}>▶</button>${cur ? '<button id="cn-clear">Clear</button>' : ''}</span>` +
-    `<span class="lineinfo">${cur ? `Line ${i + 1} of ${lines.length} · ${cur.vehicles} vehicles · ${cur.stops} stops · profit last year <span class="${cur.profit < 0 ? 'neg' : ''}">${full(cur.profit)}</span>`
+    `<span class="lineinfo">${cur ? `Line ${i + 1} of ${lines.length}${cur.path ? ' · ' + esc(cur.path) : ''} · ${cur.vehicles} vehicles · ${cur.stops} stops · profit last year <span class="${cur.profit < 0 ? 'neg' : ''}">${full(cur.profit)}</span>`
       : lines.length ? `Step through ${who} lines with ◀ ▶, or click a line on the map; the map moves to each line's network.` : ''}</span>`;
   companySeg($('cn-company'));
   const step = d => pickLine(lines[cur ? (i + d + lines.length) % lines.length : (d > 0 ? 0 : lines.length - 1)].route);
@@ -1169,13 +1174,18 @@ function networks(c) {
   }
   const gOf = new Map(c.stations.map(st => [st.station, st.link_graph]));
   for (const l of c.links) { const g = by.get(gOf.get(l.from)); if (g) g.links.push(l); }
+  /* Named lines running entirely within each network, so a network can be called after its lines. */
+  const named = new Map();
+  for (const l of mapLines(c)) if (l.named) { if (!named.has(l.graph)) named.set(l.graph, []); named.get(l.graph).push(l.label); }
   for (const g of by.values()) {
     g.stations.sort((a, b) => a.name.localeCompare(b.name));
     g.worst = g.links.reduce((a, l) => Math.max(a, l.capacity ? l.usage / l.capacity : 0), 0);
     g.waiting = g.stations.reduce((a, st) => a + st.waiting, 0);
     g.planned = g.stations.reduce((a, st) => a + st.planned, 0);
     g.owners = [...new Set(g.stations.map(st => st.owner))];
-    g.name = g.stations.slice(0, 3).map(st => st.name).join(' · ') + (g.stations.length > 3 ? ` +${g.stations.length - 3}` : '');
+    g.stationsLabel = g.stations.slice(0, 3).map(st => st.name).join(' · ') + (g.stations.length > 3 ? ` +${g.stations.length - 3}` : '');
+    const lines = named.get(g.id) || [];
+    g.name = lines.length ? lines.slice(0, 2).join(' · ') + (lines.length > 2 ? ` +${lines.length - 2} lines` : '') : g.stationsLabel;
   }
   return [...by.values()].sort((a, b) => (b.worst >= 0.8) - (a.worst >= 0.8) || b.waiting - a.waiting || b.worst - a.worst);
 }
@@ -1236,7 +1246,7 @@ function cargoNetwork() {
     'Most stuck first: networks with a link over 80% used, then by cargo waiting. Select one for details.' +
     (c.distribution === 'manual' ? ' Manual distribution plans no flows, so only capacity, use and waiting cargo are known.' : '');
   $('cn-nets').innerHTML = '<table class="routes"><thead><tr><th>Network</th><th>Stations</th><th class="barcol">Busiest link</th><th>Waiting</th><th>Planned / month</th></tr></thead><tbody>' +
-    nets.map(n => `<tr data-g="${n.id}" class="${n.id === ui.cnGraph ? 'sel' : ''}" tabindex="0"><td class="rname">${n.owners.map(o => `<i class="swatch" style="background:${colorVar(o)}"></i>`).join('')} ${esc(n.name)}</td>` +
+    nets.map(n => `<tr data-g="${n.id}" class="${n.id === ui.cnGraph ? 'sel' : ''}" tabindex="0"><td class="rname" title="${esc(n.stationsLabel)}">${n.owners.map(o => `<i class="swatch" style="background:${colorVar(o)}"></i>`).join('')} ${esc(n.name)}</td>` +
       `<td>${n.stations.length}</td><td class="barcol nowrap"><span class="hbar"><i style="width:${Math.min(100, 100 * n.worst).toFixed(1)}%;background:${satColor(n.worst)}"></i></span><span class="bv">${Math.round(100 * n.worst)}%</span></td>` +
       `<td>${full(n.waiting)}</td><td>${full(n.planned)}</td></tr>`).join('') + '</tbody></table>';
   $('cn-nets').querySelectorAll('tbody tr').forEach(tr => {
@@ -1250,7 +1260,7 @@ function cargoNetwork() {
   lineBar(c);
   if (!g) { $('cn-title').textContent = ''; $('cn-dsub').textContent = ''; $('cn-view').innerHTML = ''; $('cn-legend').innerHTML = ''; $('cn-main').innerHTML = ''; $('cn-links').innerHTML = ''; $('cn-stations').innerHTML = ''; return; }
   $('cn-title').textContent = g.name;
-  $('cn-dsub').textContent = `${g.stations.length} stations · ${g.links.length} links` + (ui.cnFollow && routeGraph(c) === g.id ? ' · the selected route\'s network' : '');
+  $('cn-dsub').textContent = (g.name !== g.stationsLabel ? g.stationsLabel + ' · ' : '') + `${g.stations.length} stations · ${g.links.length} links` + (ui.cnFollow && routeGraph(c) === g.id ? ' · the selected route\'s network' : '');
   $('cn-view').innerHTML = [['subway', 'Subway map'], ['matrix', 'Where cargo goes'], ['map', 'Geographic']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${ui.cnView === k}">${l}</button>`).join('');
   $('cn-view').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.cnView = b.dataset.v; cargoNetwork(); }));
   if (ui.cnView === 'map') geoMap(c, g); else if (ui.cnView === 'matrix') flowMatrix(c, g); else subwayMap(c, g);
@@ -1636,7 +1646,7 @@ function subwayLayout(c, g) {
   const types = new Map();
   for (const v of state.fleet.vehicles) if (!types.has(v.route)) types.set(v.route, v.type);
   let lines = state.fleet.routes.filter(r => r.stops.length >= 2 && r.stops.every(s => inG.has(s.station)))
-    .map(r => ({ route: r.route, company: r.company, rail: types.get(r.route) === 'train', stops: r.stops.map(s => s.station), names: r.stops.map(s => s.name) }));
+    .map(r => ({ route: r.route, company: r.company, rail: types.get(r.route) === 'train', stops: r.stops.map(s => s.station), names: r.stops.map(s => s.name), name: r.name }));
   lines.sort((a, b) => (b.rail - a.rail) || a.route - b.route);
   lines.forEach((l, i) => { l.index = i; l.colour = `var(--series-${(i % SERIES) + 1})`; });
   const edges = new Map(), adj = new Map();
@@ -1861,7 +1871,7 @@ function subwayMap(c, g) {
     `<rect width="${W}" height="${H}" fill="var(--surface-1)"/>${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
 
   const owner = l => companyName(l.company);
-  $('cn-legend').innerHTML = L.lines.map(l => `<button class="lg${F.active && !on(l) ? ' dim' : ''}" data-r="${l.route}" aria-pressed="${ui.hl === l.route}" title="${ui.hl === l.route ? 'Stop highlighting' : 'Highlight this line'}"><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${lineKind(l.rail ? 'train' : 'road', c)}: ${esc(lineLabel(l.names, l.rail))}&nbsp;<span style="color:var(--text-secondary)">(${esc(owner(l))})</span></button>`).join('') +
+  $('cn-legend').innerHTML = L.lines.map(l => `<button class="lg${F.active && !on(l) ? ' dim' : ''}" data-r="${l.route}" aria-pressed="${ui.hl === l.route}" title="${ui.hl === l.route ? 'Stop highlighting' : 'Highlight this line'}"><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${lineKind(l.rail ? 'train' : 'road', c)}: ${esc(lineLabel(l.names, l.rail, l.name))}&nbsp;<span style="color:var(--text-secondary)">(${esc(owner(l))})</span></button>`).join('') +
     (vitems.length ? '<span>Dots: vehicles where they are, on their line (a ring while loading at a stop); hover one for details, click it to highlight its line.</span>'
       : '<span>Turn on <code>mqtt vehicle_events on</code> to see vehicles on the map.</span>') +
     `<span><button id="cn-svg">Download SVG</button></span>`;
