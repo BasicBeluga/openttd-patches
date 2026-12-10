@@ -227,6 +227,37 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 /* Graphs: no anti-aliasing on lines, bars and markers, so they step in whole pixels like the in-game graphs. */
 :root[data-theme="openttd"] .viz-root svg :is(path, line, rect, circle, polyline, polygon) { shape-rendering: crispEdges; }
 :root[data-theme="openttd"] .viz-root svg rect { rx: 0; ry: 0; }
+/* Scrollbars like the game's: sunken track, raised grey thumb, bevelled arrow buttons.
+   Chrome, Edge and Safari draw these; Firefox only takes the colours. Each scrolling box is named,
+   as Chromium ignores button states on scrollbars matched by a bare descendant selector. */
+html[data-theme="openttd"]::-webkit-scrollbar, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar { width: 16px; height: 16px; background: var(--ottd-face); }
+html[data-theme="openttd"]::-webkit-scrollbar-track, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-track { background: #838583; border: 2px solid; border-color: var(--ottd-dark) var(--ottd-light) var(--ottd-light) var(--ottd-dark); }
+html[data-theme="openttd"]::-webkit-scrollbar-thumb, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-thumb, html[data-theme="openttd"]::-webkit-scrollbar-button, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button {
+  background-color: var(--ottd-face); background-repeat: no-repeat; background-position: center;
+  border: 2px solid; border-color: var(--ottd-light) var(--ottd-dark) var(--ottd-dark) var(--ottd-light);
+}
+html[data-theme="openttd"]::-webkit-scrollbar-button, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button { display: block; width: 16px; height: 16px; }
+html[data-theme="openttd"]::-webkit-scrollbar-thumb:active, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-thumb:active, html[data-theme="openttd"]::-webkit-scrollbar-button:active, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:active { background-color: #949594; border-color: var(--ottd-dark) var(--ottd-light) var(--ottd-light) var(--ottd-dark); }
+html[data-theme="openttd"]::-webkit-scrollbar-button:vertical:start:increment, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:vertical:start:increment, html[data-theme="openttd"]::-webkit-scrollbar-button:vertical:end:decrement, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:vertical:end:decrement, html[data-theme="openttd"]::-webkit-scrollbar-button:horizontal:start:increment, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:horizontal:start:increment, html[data-theme="openttd"]::-webkit-scrollbar-button:horizontal:end:decrement, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:horizontal:end:decrement { display: none; }
+html[data-theme="openttd"]::-webkit-scrollbar-button:vertical:decrement, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:vertical:decrement { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' shape-rendering='crispEdges'%3E%3Cpolygon points='4%2C1 8%2C6 0%2C6' fill='%23101010'/%3E%3C/svg%3E"); }
+html[data-theme="openttd"]::-webkit-scrollbar-button:vertical:increment, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:vertical:increment { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' shape-rendering='crispEdges'%3E%3Cpolygon points='0%2C2 8%2C2 4%2C7' fill='%23101010'/%3E%3C/svg%3E"); }
+html[data-theme="openttd"]::-webkit-scrollbar-button:horizontal:decrement, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:horizontal:decrement { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' shape-rendering='crispEdges'%3E%3Cpolygon points='1%2C4 6%2C0 6%2C8' fill='%23101010'/%3E%3C/svg%3E"); }
+html[data-theme="openttd"]::-webkit-scrollbar-button:horizontal:increment, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-button:horizontal:increment { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' shape-rendering='crispEdges'%3E%3Cpolygon points='2%2C0 2%2C8 7%2C4' fill='%23101010'/%3E%3C/svg%3E"); }
+html[data-theme="openttd"]::-webkit-scrollbar-corner, html[data-theme="openttd"] :is(.tablewrap, .scrollbox, #feed)::-webkit-scrollbar-corner { background: var(--ottd-face); }
+@supports not selector(::-webkit-scrollbar) {
+  :root[data-theme="openttd"], :root[data-theme="openttd"] * { scrollbar-color: var(--ottd-face) #838583; }
+}
+/* Bars (cargo networks, links, stops): sunken black gauges in ten segments, fill lit on top and shaded below. */
+:root[data-theme="openttd"] :is(.hbar, .dbar) {
+  width: 100px; height: 14px; background: var(--ottd-black); overflow: hidden;
+  border: 2px solid; border-color: var(--ottd-dark) var(--ottd-light) var(--ottd-light) var(--ottd-dark);
+}
+:root[data-theme="openttd"] :is(.hbar, .dbar) i { box-shadow: inset 0 2px 0 rgba(255,255,255,.4), inset 0 -2px 0 rgba(0,0,0,.35); }
+:root[data-theme="openttd"] .hbar::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(90deg, transparent 0 9px, rgba(16,16,16,.85) 9px 10px);
+}
+:root[data-theme="openttd"] .dbar::after { top: 0; bottom: 0; width: 2px; background: var(--ottd-light); }
 /* Sloppanel banner: pixel art drawn on a small canvas and scaled up without smoothing. */
 .slop { display: none; }
 :root[data-theme="openttd"] .slop {
