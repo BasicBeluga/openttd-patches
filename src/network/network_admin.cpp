@@ -1253,7 +1253,9 @@ void NetworkAdminUpdate(AdminUpdateFrequency freq)
 		MqttPublishMonthlyEconomy();
 		NetworkMqttPublishFleet();
 		NetworkMqttPublishCargo();
+		NetworkMqttPublishIndustries();
 	}
+	if (freq == AdminUpdateFrequency::Annually) NetworkMqttPublishMap();
 
 	for (ServerNetworkAdminSocketHandler *as : ServerNetworkAdminSocketHandler::IterateActive()) {
 		for (AdminUpdateType i : EnumRange(AdminUpdateType::End)) {
