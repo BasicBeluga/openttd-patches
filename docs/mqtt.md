@@ -130,6 +130,47 @@ change cross-fades over 0.4 s: the old and new meshes take complementary pixels 
 pattern (no transparency sorting needed), and the same happens to and from the global mesh. Chunks
 are built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
 
+### Detailed houses from OpenGFX
+
+With `mqtt-test/house_models.js` next to it, `world.html` draws each original house type as a
+textured 3D model made from its [OpenGFX](https://github.com/OpenTTD/OpenGFX) sprite (OpenGFX
+is GPL v2, like OpenTTD), in all four climates and with the four colour variants the game picks
+per tile. "Detailed houses (OpenGFX)" in the side panel switches back to plain blocks; without
+the file the option is hidden. NewGRF houses (type 110 and up) stay blocks.
+
+`mqtt-test/models/house_models.py` makes the file:
+
+```bash
+git clone --depth 1 https://github.com/OpenTTD/OpenGFX /tmp/opengfx
+```
+
+```bash
+python3 mqtt-test/models/house_models.py /tmp/opengfx --preview /tmp/house-preview
+```
+
+It needs Python 3 with numpy and Pillow, and `cpp`. For each house type it reads from
+`src/table/town_land.h` the sprite the finished house draws, with its bounding box and
+recolouring, and from OpenGFX's `.pnml` files (read by `models/ogfx.py`) where that sprite is in
+the PNG sheets. Then:
+
+1. **Shape.** A box with a flat, gabled (ridge along x or y) or hipped roof. Its footprint, wall
+   height and ridge height are searched so that its outline, drawn with the game's projection,
+   best overlaps the sprite's opaque pixels (median overlap 0.88 intersection over union).
+2. **Texture.** Each face the game's camera sees gets the sprite pixels it covers, so windows,
+   doors and roof tiles stay where the artist drew them. The faces the game never shows (north-east
+   and north-west) reuse the opposite face, a little darker.
+3. **Ground.** The house's ground sprite (pavement, gardens, the stadium pitch) is unprojected
+   onto the tile.
+
+Heights keep the sprites' proportions: a unit of height is drawn 1 pixel tall, while a unit
+across is about 2.45 pixels, so a model is 1/(16·√6) tiles per unit. The terrain is exaggerated
+by the Height slider and the houses are not, so a house on a slope stands on a levelled
+foundation. The textures sit in one 8-bit PNG atlas (about 460 kB), drawn with nearest-texel
+sampling up close and mipmaps further away. Seen from afar, the blocks at the coarser levels of
+detail take each model's roof colour and height. Sprites that are not one convex building, such
+as parks, the stadium and some houses with two small buildings on a tile, fit less well (overlap
+0.4 to 0.6). `--preview` writes the atlas and each house's fit to a directory.
+
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
 ends with a current map. Large maps run slowly: 4096×4096 with three AIs reaches only a few
