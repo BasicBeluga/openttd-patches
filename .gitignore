@@ -9,6 +9,9 @@ docs/source/*
 /vcpkg_installed
 *.tmp
 /mqtt-test/out
+/mqtt-test/out[0-9]*
 /mqtt-test/save
-/mqtt-test/newgrf
+/mqtt-test/newgrf/*
+!/mqtt-test/newgrf/firs.grf
+!/mqtt-test/newgrf/README.md
 /mqtt-test/.map*.cfg

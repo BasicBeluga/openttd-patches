@@ -262,10 +262,10 @@ class MqttEcho extends GSController {
 - `game/MqttEcho`: the echo GameScript above.
 - `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
 - `steeltown.cfg`: the same map settings with FIRS Industries 5 in its Steeltown economy
-  (`CFG=steeltown.cfg`). It needs FIRS 5 in `mqtt-test/newgrf/` (not in the repository): the `.tar`
-  the game's online content window saves under `content_download/newgrf/` in the user data folder,
-  or the bare `firs.grf`. It is matched by its GRF id (`F1250009`), whatever the file is called.
-  `run.sh` stops if the folder is empty.
+  (`CFG=steeltown.cfg`). FIRS 5.2.0, built from its source, is in `mqtt-test/newgrf/firs.grf`
+  (GPL v2; where it comes from and how to rebuild it is in `mqtt-test/newgrf/README.md`). It is matched by
+  its GRF id (`F1250009`), so FIRS 5 from BaNaNaS placed there under another name works too. All Steeltown
+  freight cargos can be carried by the default trucks.
 - `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
   the bridge, starts the AIs, records all MQTT traffic to `mqtt-test/out/mqtt.log`,
   saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`: messages,
