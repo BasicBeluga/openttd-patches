@@ -840,7 +840,10 @@ bool AfterLoadGame()
 		}
 	}
 
-	if (_networking && gcf_res != GRFListCompatibility::AllGood) {
+	/* OPENTTD_ALLOW_MISSING_NEWGRF: let a test server load a save whose NewGRFs are not all present (mqtt-test/run.sh, ALLOW_MISSING_NEWGRF=1).
+	 * As in single player, the missing NewGRFs are disabled; clients joining such a server will not match it. */
+	const bool allow_missing_grf = getenv("OPENTTD_ALLOW_MISSING_NEWGRF") != nullptr;
+	if (_networking && gcf_res != GRFListCompatibility::AllGood && !allow_missing_grf) {
 		SetSaveLoadError(STR_NETWORK_ERROR_CLIENT_NEWGRF_MISMATCH);
 		/* Restore the signals */
 		ResetSignalHandlers();
@@ -4671,7 +4674,10 @@ bool AfterLoadGame()
 	/* Show this message last to avoid covering up an error message if we bail out part way */
 	switch (gcf_res) {
 		case GRFListCompatibility::Compatible: ShowErrorMessage(GetEncodedString(STR_NEWGRF_COMPATIBLE_LOAD_WARNING), {}, WarningLevel::Critical); break;
-		case GRFListCompatibility::NotFound:   ShowErrorMessage(GetEncodedString(STR_NEWGRF_DISABLED_WARNING), {}, WarningLevel::Critical); _pause_mode = PauseMode::Error; break;
+		case GRFListCompatibility::NotFound:   ShowErrorMessage(GetEncodedString(STR_NEWGRF_DISABLED_WARNING), {}, WarningLevel::Critical);
+			/* A dedicated server cannot be unpaused from an error pause, so with the override it is left running. */
+			if (!(_network_dedicated && allow_missing_grf)) _pause_mode = PauseMode::Error;
+			break;
 		default: break;
 	}
 

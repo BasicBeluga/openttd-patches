@@ -26,8 +26,8 @@ The bridge is optional: CMake enables it (`WITH_MOSQUITTO`) when it finds `libmo
 | `<prefix>/out/status` | out | `online` / `offline` (retained; `offline` is the last will) |
 | `<prefix>/out/gamescript` | out | JSON sent by the GameScript with `GSAdmin.Send()` |
 | `<prefix>/out/cmd` | out | every command sent for execution: `client_id`, `company`, `cmd`, `tile`, `x`, `y`, `frame`. Logged when queued, so commands that later fail during execution still appear |
-| `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts |
-| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor) |
+| `<prefix>/out/economy/monthly` | out | at each month start: per company money, loan, profit this year, current-quarter income/expenses/cargo (reset at each quarter start, so read `last_quarter` in Jan/Apr/Jul/Oct), last completed quarter, company value, vehicle and station counts; which infrastructure sharing types are on, and per company the sharing fees paid and received this year (see Infrastructure sharing) |
+| `<prefix>/out/fleet/monthly` | out | at each month start: every vehicle's profit this year, last year and lifetime (JGRPP), value, age, reliability and route; every route (shared order list) with its stops, their map position and JGRPP order occupancy (average load on departure); per vehicle its JGRPP timetable state (`timetable`: started, start tick, autofill, automate, auto-separation, scheduled dispatch); per stop the timetabled travel and wait times in ticks (`-1` when not timetabled) and the dispatch schedule it uses (`-1` for none); per route whether the timetable is complete, its total duration, and its scheduled dispatch schedules (start tick, period, max delay, name and slot offsets, all in ticks); the JGRPP tick clock and ticks per day (day length factor); the infrastructure sharing fees each route paid since the previous fleet snapshot (see Infrastructure sharing) |
 | `<prefix>/out/cargo/monthly` | out | at each month start: the cargodist link graph of every cargo that has one (see below) |
 | `<prefix>/out/map/tiles` | out | retained; when the bridge connects, on `mqtt map` and at each year start: every tile's height and type, with towns, industries, companies and bridges (see below) |
 
@@ -132,6 +132,47 @@ change cross-fades over 0.4 s: the old and new meshes take complementary pixels 
 pattern (no transparency sorting needed), and the same happens to and from the global mesh. Chunks
 are built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
 
+### Detailed houses from OpenGFX
+
+With `mqtt-test/house_models.js` next to it, `world.html` draws each original house type as a
+textured 3D model made from its [OpenGFX](https://github.com/OpenTTD/OpenGFX) sprite (OpenGFX
+is GPL v2, like OpenTTD), in all four climates and with the four colour variants the game picks
+per tile. "Detailed houses (OpenGFX)" in the side panel switches back to plain blocks; without
+the file the option is hidden. NewGRF houses (type 110 and up) stay blocks.
+
+`mqtt-test/models/house_models.py` makes the file:
+
+```bash
+git clone --depth 1 https://github.com/OpenTTD/OpenGFX /tmp/opengfx
+```
+
+```bash
+python3 mqtt-test/models/house_models.py /tmp/opengfx --preview /tmp/house-preview
+```
+
+It needs Python 3 with numpy and Pillow, and `cpp`. For each house type it reads from
+`src/table/town_land.h` the sprite the finished house draws, with its bounding box and
+recolouring, and from OpenGFX's `.pnml` files (read by `models/ogfx.py`) where that sprite is in
+the PNG sheets. Then:
+
+1. **Shape.** A box with a flat, gabled (ridge along x or y) or hipped roof. Its footprint, wall
+   height and ridge height are searched so that its outline, drawn with the game's projection,
+   best overlaps the sprite's opaque pixels (median overlap 0.88 intersection over union).
+2. **Texture.** Each face the game's camera sees gets the sprite pixels it covers, so windows,
+   doors and roof tiles stay where the artist drew them. The faces the game never shows (north-east
+   and north-west) reuse the opposite face, a little darker.
+3. **Ground.** The house's ground sprite (pavement, gardens, the stadium pitch) is unprojected
+   onto the tile.
+
+Heights keep the sprites' proportions: a unit of height is drawn 1 pixel tall, while a unit
+across is about 2.45 pixels, so a model is 1/(16·√6) tiles per unit. The terrain is exaggerated
+by the Height slider and the houses are not, so a house on a slope stands on a levelled
+foundation. The textures sit in one 8-bit PNG atlas (about 460 kB), drawn with nearest-texel
+sampling up close and mipmaps further away. Seen from afar, the blocks at the coarser levels of
+detail take each model's roof colour and height. Sprites that are not one convex building, such
+as parks, the stadium and some houses with two small buildings on a tile, fit less well (overlap
+0.4 to 0.6). `--preview` writes the atlas and each house's fit to a directory.
+
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
 ends with a current map. Large maps run slowly: 4096×4096 with three AIs reaches only a few
@@ -204,6 +245,25 @@ industry sets such as FIRS. Figures are for the last complete month, as in the i
 
 A chain step is in use when an industry is supplied and its own output is carried on; `analyze.py`
 lists these.
+
+## Infrastructure sharing
+
+JGRPP infrastructure sharing lets companies use each other's track, roads, docks and airports for a
+fee. The game books the fees as their own expense types (sharing cost and sharing revenue).
+
+- `economy/monthly`: `infrastructure_sharing` says which types are on (`rail`, `road`, `water`, `air`),
+  and per company `sharing_ytd` has the fees it `paid` to and `received` from other companies this year,
+  from the company's finances. Like `profit_ytd`, these are zero in the January snapshot.
+- `fleet/monthly`: `sharing_fees` lists the fees paid since the previous fleet snapshot (the month
+  before), one entry per paying `company`, `route` (`-1` for vehicles without orders), infrastructure
+  `owner` and `station` (`-1` for track: trains pay per day on other companies' track), with the
+  `station_name` and the amount `paid`. Vehicles pay at stations while loading there.
+
+The per-route figures are counted by the bridge as fees are paid, while it is connected, and are not
+saved: fees paid before it connected are missing. They also differ slightly from the company totals,
+which the game books in whole money per small fee, rounding with one fractional remainder per company.
+A company whose cash is below its loan pays no fees unless `economy.sharing_payment_in_debt` is on.
+Vehicles whose orders are not non-stop also stop, and pay, at other companies' stations they pass.
 
 ## Line-guide diagrams: `lines_export.py`
 
@@ -291,6 +351,8 @@ class MqttEcho extends GSController {
 
 - `ai/BusTestAI`: a minimal original test AI that runs bus services inside towns
   (stops, depot, buses, adding buses to busy lines).
+- All the test AIs give non-stop orders, so their vehicles only stop at the stations in their orders,
+  and on start convert any stopping orders left in a savegame to non-stop.
 - `ai/RailTestAI`: an original test AI for passenger rail with transfers. The largest town
   becomes a hub; up to three towns 30 to 90 tiles away get a single-track line to it with
   one train each. All hub platforms are joined into one station, so passengers change
@@ -306,15 +368,23 @@ class MqttEcho extends GSController {
   piles up. Industries it delivers to become its preferred pickups once they produce (a chain step);
   for raw cargo it prefers cargos that feed a chain (taken from the industry types) and destinations
   that produce something industries accept. At most 6 links start from raw producers; up to 14 in all.
+  A chain step whose cargo nothing accepts within 70 tiles may go up to 160 tiles: in FIRS a chain's next
+  industry is often far away (a 512x512 Steeltown map has one blast furnace). On that map
+  (`CFG=steeltown.cfg MAP_BITS=9 FREIGHT_AI=2`) the two companies run coal to a coke oven, coke to the blast
+  furnace, pig iron to a basic oxygen furnace and its billets and slab to the mills, and scrap to an electric
+  arc furnace; on the 256x256 map the steel industries are mostly out of reach of each other.
   Default road vehicles can be refitted to NewGRF cargos of their cargo class (bulk, liquid, piece goods),
   so it needs no vehicle set; at start it logs the freight cargos and marks those with no truck.
+- `ai/SharingTestAI`: an original test AI for infrastructure sharing. It builds no stations: in up to
+  three towns where another company has two drive-through bus stops, it builds a depot and runs three
+  buses between them, so it pays road sharing fees at exactly those stops (`SHARING_AI=1`).
 - `game/MqttEcho`: the echo GameScript above.
 - `test.cfg`: sample map, 256x256 temperate starting 1990, generated from a fixed seed.
 - `steeltown.cfg`: the same map settings with FIRS Industries 5 in its Steeltown economy
-  (`CFG=steeltown.cfg`). It needs FIRS 5 in `mqtt-test/newgrf/` (not in the repository): the `.tar`
-  the game's online content window saves under `content_download/newgrf/` in the user data folder,
-  or the bare `firs.grf`. It is matched by its GRF id (`F1250009`), whatever the file is called.
-  `run.sh` stops if the folder is empty.
+  (`CFG=steeltown.cfg`). FIRS 5.2.0, built from its source, is in `mqtt-test/newgrf/firs.grf`
+  (GPL v2; where it comes from and how to rebuild it is in `mqtt-test/newgrf/README.md`). It is matched by
+  its GRF id (`F1250009`), so FIRS 5 from BaNaNaS placed there under another name works too. All Steeltown
+  freight cargos can be carried by the default trucks.
 - `run.sh [seconds] [AIs] [seed]`: starts a local broker and a headless server, connects
   the bridge, starts the AIs, records all MQTT traffic to `mqtt-test/out/mqtt.log`,
   saves the map as `mqtt-test/save/sample_map.sav`, then prints a summary (`analyze.py`: messages,
@@ -324,6 +394,15 @@ class MqttEcho extends GSController {
   wait for the next input (`game_speed` only took effect when the run ended).
 - `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
   Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
+- `preview_data.py <mqtt.log or data.json> --out <file>`: cuts a recording down to what the dashboard
+  draws (status, the monthly economy, fleet and cargo snapshots, vehicle events; `--industry` keeps
+  `industry/monthly`). `--until <YYYY-MM-DD>` drops everything dated later, `--months <n>` keeps the last
+  n snapshots. A `.json` name writes `[topic, payload]` pairs, as `lines_export.py` reads; any other name
+  writes a log for the dashboard's "Load mqtt.log".
+- `green_co_1969.json`: a sample from a player's save (Green & Co., 14 Aug 1969, day length 20; three
+  companies, 76 routes, 376 vehicles), recorded with `ALLOW_MISSING_NEWGRF=1` as its 92 NewGRFs were not
+  available. Only the 1 Sep 1969 snapshot and the first days' vehicle events are kept
+  (`--until 1969-09-01`): after that its vehicles had stopped.
 
 Options for `run.sh`, as environment variables:
 
@@ -333,7 +412,13 @@ Options for `run.sh`, as environment variables:
   `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
   so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
   month is about one real minute.
-- `LOAD=<savegame>`: resume a saved map instead of generating one.
+- `LOAD=<savegame>`: resume a saved map instead of generating one. A save written while paused
+  is unpaused.
+- `ALLOW_MISSING_NEWGRF=1`: with `LOAD`, load a save even if some of its NewGRFs are not present.
+  It sets `OPENTTD_ALLOW_MISSING_NEWGRF` for the server, which then loads the save as single player
+  does, with the missing NewGRFs disabled, and without the error pause that a dedicated server can't
+  leave. Clients can't join such a server, and vehicles, cargos and industries from the missing
+  NewGRFs may stop working: the first monthly snapshot is the one to trust.
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
 - `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
   (default `symmetric`), set before the AIs start.
@@ -346,6 +431,9 @@ Options for `run.sh`, as environment variables:
   The AIs are started while the game is paused so these settings are in place before they
   build anything.
 - `FREIGHT_AI=<n>`: add n FreightTestAI companies after the others.
+- `SHARING_AI=1`: turn on road infrastructure sharing and `economy.sharing_payment_in_debt` (the
+  test AIs take their full loan, so they would pay no fees otherwise), and add a SharingTestAI company
+  after the others. It starts its lines once the other companies have bus stops.
 - `CARGODIST_FREIGHT=<manual|asymmetric|symmetric>`: distribution type for all other cargos
   (`linkgraph.distribution_default`); left as configured (manual) when unset.
 - `CFG=<file>`: another config next to `test.cfg`, e.g. `CFG=steeltown.cfg`.
@@ -371,8 +459,13 @@ loading a game resets it to 100.
 
 It shows the game date, company and vehicle counts, total money and command count;
 a sortable routes table (vehicles, profit this year, last year and lifetime, profit per vehicle,
-average load, timetable mode, share of timetabled departures on time); for the selected route a string diagram over the last 30, 90 or 180 days with
-hover details per stop, load and revenue per stop, and a profitability table per vehicle.
+average load, timetable mode, share of timetabled departures on time, and infrastructure sharing fees
+paid this year when the log has them); for the selected route a string diagram over the last 30, 90 or 180 days with
+hover details per stop, load and revenue per stop, a profitability table per vehicle and,
+when the log has them, the infrastructure sharing fees the route paid this year per owner and station.
+The companies table adds sharing fees paid and received this year, an "Infrastructure sharing" tile shows
+which types are on and the fees paid this year, and "Sharing fees by line" lists the lines that paid the
+most, who they paid and where.
 For timetabled routes the string diagram adds a dashed line per vehicle where the timetable
 had it, and markers for scheduled dispatch slots; the stops table adds the timetabled travel
 and wait times and, per stop, the share of departures within a day of the timetable and
@@ -386,7 +479,30 @@ interchange as one ringed symbol), links at 45° steps in roughly their real dir
 evenly spaced (rail two steps, bus one), lines sharing a link side by side, and rail drawn
 thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
 goes, as a matrix of planned monthly flow from each origin to each destination, or a
-geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
+geographic map drawn as in the game's isometric view, with tables of its links and stations.
+A company filter (on the routes table and the network card) narrows the routes and networks to
+one company's, and a line picker steps through that company's lines (or everyone's) with ◀ ▶.
+The picked line, a route selected in the routes table, or a line clicked on the subway map or its
+legend is highlighted: on the subway map it is drawn on top and everything else fades; on the
+geographic map the view zooms to it ("Show whole network" zooms back out) and it is drawn as a
+glowing road with a lane each way, its colour shading along the round trip, its stops numbered
+in order, and its vehicles on it where they are, from vehicle events: since its last arrival a
+vehicle is a ring at that stop, since its last departure a dot (with a tail showing its heading)
+partway to the next stop, by the time since it left over the leg's usual time (median of the
+last trips seen on that leg, else cargodist's average travel time, else the timetable), held
+short of the stop when overdue; hovering one gives these figures. Live, dots move on between
+messages at the server's measured tick rate (for up to 3 s without news); a replay shows the
+last recorded moment. Without vehicle events the vehicles are pulses evenly spaced along the
+route, one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s).
+The course is straight from stop to stop, since the bridge does not send the track's path.
+With vehicle events the subway map shows every line's vehicles the same way, each on its own
+line's course (a rail line's way back to its first stop retraces its stops), faded with their
+line when another line is highlighted; hovering one gives its figures and clicking it
+highlights its line. "Download SVG" leaves the vehicles out.
+The geographic map shows them too: the highlighted route's on its road as above, every other
+route's as smaller dots in its company's colour on the link for their direction of travel
+(faded when outside the highlight or the selected company). Motion
+stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 a vehicle heatmap over the map (see above); charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.

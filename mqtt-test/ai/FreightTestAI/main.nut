@@ -19,6 +19,7 @@ const MAX_RAW_LINKS = 6;   // links from industries we do not deliver to
 const MAX_LINKS = 14;       // the rest are left for chain steps
 const MIN_DIST = 20;
 const MAX_DIST = 70;
+const MAX_CHAIN_DIST = 160; // a chain step may go this far when nothing accepts its cargo within MAX_DIST
 const START_TRUCKS = 2;
 const MAX_TRUCKS = 10;
 const DAY = 74;
@@ -226,8 +227,8 @@ function FreightTestAI::BuildTruck(link, share)
 		return null;
 	}
 	if (share == null) {
-		AIOrder.AppendOrder(v, link.pickup, AIOrder.OF_FULL_LOAD_ANY);
-		AIOrder.AppendOrder(v, link.drop, AIOrder.OF_UNLOAD | AIOrder.OF_NO_LOAD);
+		AIOrder.AppendOrder(v, link.pickup, AIOrder.OF_NON_STOP_INTERMEDIATE | AIOrder.OF_FULL_LOAD_ANY);
+		AIOrder.AppendOrder(v, link.drop, AIOrder.OF_NON_STOP_INTERMEDIATE | AIOrder.OF_UNLOAD | AIOrder.OF_NO_LOAD);
 	} else {
 		AIOrder.ShareOrders(v, share);
 	}
@@ -299,14 +300,17 @@ function FreightTestAI::Candidates()
 	return out;
 }
 
-/* Accepting industries for cargo from src, best first: closest to 45 tiles, preferring ones that produce something. */
-function FreightTestAI::Destinations(src, cargo)
+/*
+ * Accepting industries for cargo from src, MIN_DIST to max_dist tiles away, best first: closest to 45 tiles,
+ * preferring ones whose output industries accept.
+ */
+function FreightTestAI::Destinations(src, cargo, max_dist)
 {
 	local loc = AIIndustry.GetLocation(src);
 	local list = AIIndustryList_CargoAccepting(cargo);
 	list.RemoveItem(src);
 	list.Valuate(AIIndustry.GetDistanceManhattanToTile, loc);
-	list.KeepBetweenValue(MIN_DIST - 1, MAX_DIST + 1);
+	list.KeepBetweenValue(MIN_DIST - 1, max_dist + 1);
 	local out = [];
 	foreach (i, dist in list) {
 		if (AIIndustry.IsCargoAccepted(i, cargo) != AIIndustry.CAS_ACCEPTED) continue;
@@ -323,7 +327,10 @@ function FreightTestAI::BuildNextLink()
 	foreach (cand in this.Candidates()) {
 		local engine = this.PickTruck(cand.cargo);
 		if (engine == null) continue; // no truck for this cargo: needs a vehicle set
-		foreach (dst in this.Destinations(cand.src, cand.cargo)) {
+		local dests = this.Destinations(cand.src, cand.cargo, MAX_DIST);
+		/* In sets like FIRS a chain's next industry is often far away (one blast furnace on the map): go further for it. */
+		if (dests.len() == 0 && cand.depth > 1) dests = this.Destinations(cand.src, cand.cargo, MAX_CHAIN_DIST);
+		foreach (dst in dests) {
 			this.tried[cand.src + ":" + dst.dst + ":" + cand.cargo] <- true;
 			if (this.BuildLink(cand.src, dst.dst, cand.cargo, engine, cand.depth)) return true;
 			if (AICompany.GetBankBalance(AICompany.COMPANY_SELF) < 15000) return false;
@@ -347,7 +354,7 @@ function FreightTestAI::BuildLink(src, dst, cargo, engine, depth)
 	local path = null;
 	this.built = {};
 	for (local attempt = 0; attempt < 6 && path == null; attempt++) {
-		path = this.FindPath(a.front, b.front, 150000);
+		path = this.FindPath(a.front, b.front, 60000 + 2500 * AIMap.DistanceManhattan(a.front, b.front));
 		if (path == null) { AILog.Info(name + ": no road path"); break; }
 		if (!this.BuildPath(path)) path = null;
 	}
@@ -411,6 +418,26 @@ function FreightTestAI::ReportChains()
 
 /* ---------- main ---------- */
 
+/*
+ * Make every station order of this company's vehicles non-stop, so vehicles only stop at the
+ * stations in their orders. Games saved before the AI gave non-stop orders still hold stopping
+ * orders, under which road vehicles and trains also stop at every station they pass, including
+ * other companies' stations (paying infrastructure sharing fees there when sharing is enabled).
+ */
+function FreightTestAI::MakeOrdersNonStop()
+{
+	local changed = 0;
+	foreach (v, _ in AIVehicleList()) {
+		for (local i = 0; i < AIOrder.GetOrderCount(v); i++) {
+			if (!AIOrder.IsGotoStationOrder(v, i)) continue;
+			local flags = AIOrder.GetOrderFlags(v, i);
+			if ((flags & AIOrder.OF_NON_STOP_INTERMEDIATE) != 0) continue;
+			if (AIOrder.SetOrderFlags(v, i, flags | AIOrder.OF_NON_STOP_INTERMEDIATE)) changed++;
+		}
+	}
+	if (changed > 0) AILog.Info("Made " + changed + " orders non-stop");
+}
+
 function FreightTestAI::Start()
 {
 	if (AICompany.GetName(AICompany.COMPANY_SELF).find("FreightTest") == null) {
@@ -419,6 +446,7 @@ function FreightTestAI::Start()
 	}
 	foreach (rt, _ in AIRoadTypeList(AIRoad.ROADTRAMTYPES_ROAD)) { this.road_type = rt; break; }
 	AIRoad.SetCurrentRoadType(this.road_type);
+	this.MakeOrdersNonStop();
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 	AICompany.SetAutoRenewStatus(true);
 
