@@ -323,7 +323,17 @@ function initGL() {
     void main() { gl_Position = m * vec4(p, 1.0); vc = c; d = gl_Position.w; }`;
   const fs = `#version 300 es
     precision mediump float; in vec3 vc; in float d; uniform vec3 fog; uniform vec2 fr; out vec4 o;
-    void main() { o = vec4(mix(vc, fog, smoothstep(fr.x, fr.y, d) * 0.85), 1.0); }`;
+    uniform float fade; uniform int mode; // cross-fade between levels of detail: 1 fading in, 2 fading out
+    const float B[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+    void main() {
+      if (mode != 0) {
+        /* Screen-door dither: the two meshes of a transition take complementary pixels of a 4x4 Bayer pattern. */
+        ivec2 q = ivec2(gl_FragCoord.xy) & 3;
+        float b = (B[q.y * 4 + q.x] + 0.5) / 16.0;
+        if (mode == 1 ? b > fade : b <= fade) discard;
+      }
+      o = vec4(mix(vc, fog, smoothstep(fr.x, fr.y, d) * 0.85), 1.0);
+    }`;
   const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
   prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
@@ -386,7 +396,7 @@ function prepareLod(w) {
     }
   }
   for (let k = 0; k < nx * ny; k++) if (cnt[k]) for (let j = 0; j < 3; j++) cellCol[k * 3 + j] /= cnt[k];
-  return { L: Math.max(2, L), nx, ny, cellCol, cnt, supers: [], detail: new Map() };
+  return { L: Math.max(2, L), nx, ny, cellCol, cnt, supers: [], detail: new Map(), dying: new Map() };
 }
 const heightFn = w => { const SX = w.size_x, SY = w.size_y, H = w.height, S = hScale * 0.5; return (x, y) => H[Math.min(y, SY - 1) * SX + Math.min(x, SX - 1)] * S; };
 /* A wall hanging down from a chunk edge between two terrain points. */
@@ -474,9 +484,24 @@ function buildChunk(w, cx, cy, L) {
   if (w.size_x * w.size_y > FULL_TILES) chunkSkirts(w, m.terrain, cx, cy, 1, (x, y) => tileColour(w, y * w.size_x + x));
   return { terrain: upload(m.terrain), decal: upload(m.decal), solid: upload(m.solid) };
 }
+/* Level changes cross-fade over FADE_MS: each chunk entry keeps what it replaced (another level's meshes, or
+   'coarse' for the global mesh) until the fade ends; a chunk going back to the global mesh fades out in lod.dying. */
+let FADE_MS = 400;
+const freeSet = g => { if (g && g !== 'coarse') { free(g.terrain); free(g.decal); free(g.solid); } };
 function dropDetail(key) {
   const d = lod.detail.get(key);
-  if (d) { free(d.terrain); free(d.decal); free(d.solid); lod.detail.delete(key); }
+  if (!d) return;
+  lod.detail.delete(key);
+  freeSet(d.prev);
+  if (lod.supers.length) { freeSet(lod.dying.get(key)); lod.dying.set(key, { terrain: d.terrain, decal: d.decal, solid: d.solid, start: performance.now() }); }
+  else freeSet(d);
+}
+/* Free every chunk mesh at once, without fading (new map, height or layer change). */
+function clearDetail() {
+  if (!lod) return;
+  for (const d of lod.detail.values()) { freeSet(d.prev); freeSet(d); }
+  for (const d of lod.dying.values()) freeSet(d);
+  lod.detail.clear(); lod.dying.clear();
 }
 /*
  * The level each chunk near the camera should have: from the distance between the eye and the chunk,
@@ -516,16 +541,19 @@ function updateDetail(budgetMs = 12) {
   const todo = want.filter(c => !lod.detail.has(c.key)).concat(want.filter(c => lod.detail.has(c.key) && lod.detail.get(c.key).level !== c.level));
   for (const c of todo) {
     if (performance.now() - t0 > budgetMs) return true; // more to do next frame
-    const g = buildChunk(world, c.cx, c.cy, c.level);
-    dropDetail(c.key);
-    lod.detail.set(c.key, { ...g, level: c.level });
+    const g = buildChunk(world, c.cx, c.cy, c.level), old = lod.detail.get(c.key), dying = lod.dying.get(c.key);
+    /* What this chunk showed until now fades out as the new level fades in. */
+    let prev = lod.supers.length ? 'coarse' : null;
+    if (old) { freeSet(old.prev); prev = { terrain: old.terrain, decal: old.decal, solid: old.solid }; }
+    else if (dying) { lod.dying.delete(c.key); prev = dying; }
+    lod.detail.set(c.key, { ...g, level: c.level, prev, start: performance.now() });
   }
   return false;
 }
 function rebuild() {
   if (!world || !gl) return;
   if (!lod) lod = prepareLod(world);
-  for (const key of [...lod.detail.keys()]) dropDetail(key);
+  clearDetail();
   if (world.size_x * world.size_y > FULL_TILES) buildCoarse(world);
   else { for (const sp of lod.supers) free(sp.geo); lod.supers = []; updateDetail(Infinity); }
   draw();
@@ -596,24 +624,51 @@ function frame() {
   gl.uniform3fv(gl.getUniformLocation(prog, 'fog'), sky);
   gl.uniform2f(gl.getUniformLocation(prog, 'fr'), cam.dist * 1.2, cam.dist * 3.5 + 200);
   const more = updateDetail();
+  const now = performance.now(), uMode = gl.getUniformLocation(prog, 'mode'), uFade = gl.getUniformLocation(prog, 'fade');
+  const mode = (md, t) => { gl.uniform1i(uMode, md); gl.uniform1f(uFade, t); };
+  const tOf = e => Math.min(1, (now - e.start) / FADE_MS);
+  /* Finish fades that are done. */
+  let fading = false;
+  for (const e of lod.detail.values()) if (e.prev) { if (tOf(e) >= 1) { freeSet(e.prev); e.prev = null; } else fading = true; }
+  for (const [key, e] of lod.dying) { if (tOf(e) >= 1) { freeSet(e); lod.dying.delete(key); } else fading = true; }
   const geo = g => { if (g) { gl.bindVertexArray(g.vao); gl.drawArrays(gl.TRIANGLES, 0, g.count); } };
+  mode(0, 0);
+  const special = [];
   for (const sp of lod.supers) {
     if (!sp.geo) continue;
     gl.bindVertexArray(sp.geo.vao);
-    /* Draw the runs of chunks that are not in full detail. */
+    /* Runs of chunks shown by the global mesh; chunks fading to or from it are drawn one by one below. */
     let start = -1, end = -1;
+    const flush = () => { if (start >= 0) gl.drawArrays(gl.TRIANGLES, start, end - start); start = -1; };
     for (const r of sp.ranges) {
-      if (lod.detail.has(r.key) || !r.count) { if (start >= 0) gl.drawArrays(gl.TRIANGLES, start, end - start), start = -1; continue; }
+      if (!r.count) { flush(); continue; }
+      const e = lod.detail.get(r.key), dy = lod.dying.get(r.key);
+      if (e && e.prev === 'coarse') { flush(); special.push([sp.geo, r, 2, tOf(e)]); continue; }
+      if (e) { flush(); continue; }
+      if (dy) { flush(); special.push([sp.geo, r, 1, tOf(dy)]); continue; }
       if (start < 0) start = r.first;
       end = r.first + r.count;
     }
-    if (start >= 0) gl.drawArrays(gl.TRIANGLES, start, end - start);
+    flush();
   }
-  for (const d of lod.detail.values()) geo(d.terrain), geo(d.solid);
+  for (const [g, r, md, t] of special) { mode(md, t); gl.bindVertexArray(g.vao); gl.drawArrays(gl.TRIANGLES, r.first, r.count); }
+  /* Chunk meshes, by layer: settled ones plain, changing ones fading in over what they replace. */
+  const layer = part => {
+    for (const e of lod.detail.values()) {
+      if (!e.prev) { mode(0, 0); geo(e[part]); continue; }
+      const t = tOf(e);
+      mode(1, t); geo(e[part]);
+      if (e.prev !== 'coarse') { mode(2, t); geo(e.prev[part]); }
+    }
+    for (const e of lod.dying.values()) { mode(2, tOf(e)); geo(e[part]); }
+  };
+  layer('terrain'); layer('solid');
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4);
-  for (const d of lod.detail.values()) geo(d.decal);
+  layer('decal');
   gl.disable(gl.POLYGON_OFFSET_FILL);
-  lodBusy = more;
+  mode(0, 0);
+  if (fading) draw();
+  lodBusy = more || fading;
   if (more) draw();
   placeLabels(m, w / dpr, h / dpr);
 }
@@ -776,7 +831,7 @@ function setStatus(cls, text) { $('status').className = 'pill ' + cls; $('status
 async function showMap(j) {
   const first = !world;
   const next = await decodeMap(j);
-  if (lod) { for (const key of [...lod.detail.keys()]) dropDetail(key); for (const sp of lod.supers) free(sp.geo); lod = null; }
+  if (lod) { clearDetail(); for (const sp of lod.supers) free(sp.geo); lod = null; }
   world = next;
   world.townsByPop = [...world.towns].sort((a, b) => b.population - a.population);
   $('empty').style.display = 'none';
@@ -838,7 +893,8 @@ window.ottdMap = j => showMap(j);
 window.ottdView = v => { Object.assign(cam, v); draw(); };
 let lodBusy = false;
 window.ottdLodBusy = () => lodBusy;
-window.ottdLodStats = () => { const n = {}; if (lod) for (const d of lod.detail.values()) n[d.level] = (n[d.level] || 0) + 1; return n; };
+window.ottdFadeMs = ms => { FADE_MS = ms; };
+window.ottdLodStats = () => { const n = { fading: 0 }; if (lod) { for (const d of lod.detail.values()) { n[d.level] = (n[d.level] || 0) + 1; if (d.prev) n.fading++; } n.fading += lod.dying.size; } return n; };
 </script>
 </body>
 </html>
