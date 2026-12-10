@@ -239,8 +239,12 @@ A company filter (on the routes table and the network card) narrows the routes a
 one company's, and a line picker steps through that company's lines (or everyone's) with ◀ ▶.
 The picked line, a route selected in the routes table, or a line clicked on the subway map or its
 legend is highlighted: on the subway map it is drawn on top and everything else fades; on the
-geographic map its course is dashed through its stops, numbered in order; in the flow matrix its
-stations are marked. The map follows the line to its network, and the route detail shows it. Further:
+geographic map the view zooms to it ("Show whole network" zooms back out) and it is drawn as a
+glowing road with a lane each way, its colour shading along the round trip, its stops numbered
+in order, and a pulse per vehicle (evenly spaced, not their live positions) running along it,
+one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s); the
+course is straight from stop to stop, since the bridge does not send the track's path. Motion
+stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
