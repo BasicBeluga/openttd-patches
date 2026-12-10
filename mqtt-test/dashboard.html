@@ -126,6 +126,91 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 .dbar i.pos { background: var(--series-1); } .dbar i.neg { background: var(--series-8); }
 .dbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
 .bv { font-variant-numeric: tabular-nums; }
+#theme { font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+
+/* ---------- OpenTTD theme ----------
+   Colours are the game's own DOS palette entries (src/table/palettes.h): grey windows with bevelled
+   frames (light top-left, dark bottom-right, as DrawFrameRect), dark green captions with white text,
+   black edit boxes, light yellow tooltips, graphs drawn on black like the in-game graph windows,
+   and company colours (_colour_value) for the series. */
+:root[data-theme="openttd"] .viz-root {
+  color-scheme: light;
+  --ottd-black: #101010; --ottd-dark: #626562; --ottd-face: #a8a8a8; --ottd-lighter: #c8c8c8; --ottd-light: #fcfcfc;
+  --ottd-cap: #50683c; --ottd-cap-dark: #1c3418; --ottd-cap-light: #80945c; --ottd-cap-text: #b4cc7c;
+  --ottd-orange: #fcb030; --ottd-yellow: #fcdc00; --ottd-tip: #fcfcc0;
+  --ottd-raised: inset 1px 1px 0 var(--ottd-light), inset -1px -1px 0 var(--ottd-dark);
+  --ottd-lowered: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light);
+  --page: #2c4420; --surface-1: var(--ottd-face); --text-primary: var(--ottd-black); --text-secondary: #303030;
+  --grid: #838583; --axis: var(--ottd-dark); --border: var(--ottd-black);
+  --good: #54b818; --critical: #fc0000; --warning: var(--ottd-yellow);
+  /* Company colours: blue, orange, green, pink, yellow, light blue, purple, red */
+  --series-1: #3890e8; --series-2: #fcb030; --series-3: #90e05c; --series-4: #ec9ca4;
+  --series-5: #fcf880; --series-6: #80c4fc; --series-7: #a888e0; --series-8: #fc0000;
+  font: 13px/1.4 "OpenTTD Sans", Tahoma, Verdana, "DejaVu Sans", sans-serif;
+  -webkit-font-smoothing: none;
+  background-image: radial-gradient(rgba(0,0,0,.18) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+:root[data-theme="openttd"] .viz-root * { border-radius: 0 !important; }
+:root[data-theme="openttd"] h1 { color: var(--ottd-light); text-shadow: 1px 1px 0 var(--ottd-black); font-weight: 700; }
+:root[data-theme="openttd"] .tile,
+:root[data-theme="openttd"] .card { border: 1px solid var(--ottd-black); box-shadow: var(--ottd-raised); }
+:root[data-theme="openttd"] .card > h2:first-child,
+:root[data-theme="openttd"] .card > .rdhead:first-child {
+  margin: -12px -14px 10px; padding: 4px 10px; background: var(--ottd-cap);
+  border-bottom: 1px solid var(--ottd-black);
+  box-shadow: inset 1px 1px 0 var(--ottd-cap-dark), inset -1px -1px 0 var(--ottd-cap-light);
+}
+:root[data-theme="openttd"] .card > h2:first-child,
+:root[data-theme="openttd"] .card > .rdhead:first-child h2 { color: var(--ottd-light); text-shadow: 1px 1px 0 var(--ottd-black); font-weight: 700; }
+:root[data-theme="openttd"] .card > .rdhead:first-child { padding-bottom: 6px; }
+:root[data-theme="openttd"] .card > .rdhead:first-child .sub { color: var(--ottd-cap-text); margin-bottom: 0; }
+:root[data-theme="openttd"] h3 { color: var(--ottd-black); }
+:root[data-theme="openttd"] .tile .label { color: var(--ottd-black); }
+:root[data-theme="openttd"] .tile .value {
+  background: var(--ottd-black); color: var(--ottd-yellow); padding: 2px 8px; margin-top: 4px;
+  box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light); font-weight: 700;
+}
+:root[data-theme="openttd"] button:not(.sortbtn),
+:root[data-theme="openttd"] .filebtn,
+:root[data-theme="openttd"] #theme,
+:root[data-theme="openttd"] .pill { background: var(--ottd-face); color: var(--ottd-black); border: 1px solid var(--ottd-black); box-shadow: var(--ottd-raised); }
+:root[data-theme="openttd"] button:not(.sortbtn):hover,
+:root[data-theme="openttd"] .filebtn:hover { border-color: var(--ottd-black); background: var(--ottd-lighter); }
+:root[data-theme="openttd"] button:not(.sortbtn):active,
+:root[data-theme="openttd"] .filebtn:active { box-shadow: var(--ottd-lowered); background: #949594; }
+:root[data-theme="openttd"] .seg { border-color: var(--ottd-black); gap: 0; }
+:root[data-theme="openttd"] .seg button { border: 0; border-right: 1px solid var(--ottd-black); box-shadow: var(--ottd-raised); }
+:root[data-theme="openttd"] .seg button:last-child { border-right: 0; }
+:root[data-theme="openttd"] .seg button[aria-pressed="true"] { background: #838583; color: var(--ottd-light); box-shadow: var(--ottd-lowered); text-shadow: 1px 1px 0 var(--ottd-black); }
+:root[data-theme="openttd"] .sortbtn { color: var(--ottd-black); font-weight: 700; }
+:root[data-theme="openttd"] input[type=text] {
+  background: var(--ottd-black); color: var(--ottd-light); border: 1px solid var(--ottd-black);
+  box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light); caret-color: var(--ottd-light);
+}
+:root[data-theme="openttd"] .pill .dot { border: 1px solid var(--ottd-black); }
+:root[data-theme="openttd"] th { color: var(--ottd-black); font-weight: 700; }
+:root[data-theme="openttd"] .neg { color: #b80000; }
+:root[data-theme="openttd"] .swatch { border: 1px solid var(--ottd-black); }
+/* Graphs: black plot panels like the game's graph windows. */
+:root[data-theme="openttd"] :is(#ch-money, #ch-vehicles, #ch-income, #ch-cmds, #rd-string, #rd-profile, #cn-main) {
+  --surface-1: var(--ottd-black); --text-primary: var(--ottd-light); --text-secondary: var(--ottd-lighter);
+  --grid: #303030; --axis: var(--ottd-dark);
+  background: var(--ottd-black); padding: 8px 10px 4px;
+  border: 1px solid var(--ottd-black); box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light);
+}
+:root[data-theme="openttd"] :is(#ch-money, #ch-vehicles, #ch-income, #ch-cmds, #rd-string, #rd-profile, #cn-main) .empty { color: var(--ottd-lighter); }
+/* Event feed: the in-game console. */
+:root[data-theme="openttd"] #feed {
+  --grid: #202020; background: var(--ottd-black); color: var(--ottd-light); padding: 4px 8px;
+  box-shadow: inset 1px 1px 0 var(--ottd-dark), inset -1px -1px 0 var(--ottd-light); border: 1px solid var(--ottd-black);
+}
+:root[data-theme="openttd"] #feed .k { color: var(--ottd-orange); }
+:root[data-theme="openttd"] #feed .muted { color: var(--ottd-lighter); }
+:root[data-theme="openttd"] .tooltip { --text-secondary: #303030; background: var(--ottd-tip); color: var(--ottd-black); border: 1px solid var(--ottd-black); box-shadow: none; }
+:root[data-theme="openttd"] code { background: var(--ottd-lighter); padding: 0 3px; }
+:root[data-theme="openttd"] :is(#ch-money, #ch-vehicles, #ch-income, #ch-cmds, #rd-string, #rd-profile, #cn-main) code { background: #303030; color: var(--ottd-light); }
+:root[data-theme="openttd"] .card > .rdhead:first-child code { background: var(--ottd-cap-dark); color: var(--ottd-cap-text); }
 </style>
 </head>
 <body>
@@ -139,6 +224,9 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
       <button id="connect">Connect</button>
       <label class="filebtn">Load mqtt.log<input id="file" type="file" accept=".log,.txt"></label>
       <button id="reset" title="Clear all data">Clear</button>
+      <select id="theme" aria-label="Theme">
+        <option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option><option value="openttd">OpenTTD</option>
+      </select>
     </div>
   </header>
 
@@ -1350,6 +1438,18 @@ $('file').addEventListener('change', ev => { const f = ev.target.files[0]; if (f
 window.addEventListener('resize', scheduleRender);
 
 const params = new URLSearchParams(location.search);
+/* Theme: auto (follows the system), light, dark or openttd; from ?theme=, else the last choice. */
+const THEMES = ['auto', 'light', 'dark', 'openttd'];
+function setTheme(t, save) {
+  if (!THEMES.includes(t)) t = 'auto';
+  if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  $('theme').value = t;
+  if (save) { try { localStorage.setItem('ottd-dashboard-theme', t); } catch (e) { /* storage unavailable */ } }
+}
+let savedTheme = null;
+try { savedTheme = localStorage.getItem('ottd-dashboard-theme'); } catch (e) { /* storage unavailable */ }
+setTheme(params.get('theme') || savedTheme || 'auto', false);
+$('theme').addEventListener('change', ev => { setTheme(ev.target.value, true); render(); });
 if (params.get('url')) $('url').value = params.get('url');
 if (params.get('prefix')) $('prefix').value = params.get('prefix');
 render();
