@@ -141,9 +141,20 @@ let hScale = 2;
 const opts = { build: true, trees: true, labels: true, owner: false };
 
 /* ---------- decoding ---------- */
+/* Base64 to bytes, in slices so a big map never builds one huge intermediate string. (Not via fetch of a
+   data: URL: pages with a strict content security policy, such as hosted previews, refuse that.) */
+function base64Bytes(b64) {
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array(b64.length / 4 * 3 - pad), SLICE = 1 << 22; // a multiple of 4 characters
+  let o = 0;
+  for (let i = 0; i < b64.length; i += SLICE) {
+    const bin = atob(b64.slice(i, i + SLICE));
+    for (let k = 0; k < bin.length; k++) out[o++] = bin.charCodeAt(k);
+  }
+  return out;
+}
 async function decodeMap(j) {
-  /* A data: URL decodes base64 natively, much faster than atob for a big map. */
-  const bin = new Uint8Array(await (await fetch('data:application/octet-stream;base64,' + j.data)).arrayBuffer());
+  const bin = base64Bytes(j.data);
   let raw = bin;
   if (j.encoding === 'deflate+base64') {
     const ds = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'));
