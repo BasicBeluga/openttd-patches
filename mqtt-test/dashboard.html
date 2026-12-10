@@ -1135,15 +1135,11 @@ function geoMap(c, g) {
       `<text x="${px(x).toFixed(1)}" y="${(py(x) + 4).toFixed(1)}" text-anchor="middle" style="fill:var(--surface-1);font-weight:700">${label}</text>`;
   }
   if (track && course) {
-    out += '<g class="geo-veh">' + track.vehicles.map((v, i) =>
-      `<g data-i="${i}"><circle class="geo-dwell" r="6" fill="none" stroke="${colorVar(F.route.company)}" stroke-width="3" style="animation-delay:-${(i * 0.37 % 1.2).toFixed(2)}s"/>` +
-      `<line class="tail" x1="-30" y1="0" x2="0" y2="0" stroke="url(#${course.uid}-tail)" stroke-width="7" stroke-linecap="round"/>` +
-      `<circle r="12" fill="${colorVar(F.route.company)}" opacity="0.5" filter="url(#${course.uid}-soft)"/>` +
-      `<circle r="6" fill="#fff" stroke="${colorVar(F.route.company)}" stroke-width="2.5"/></g>`).join('') + '</g>';
+    out += `<defs>${vehDefs(course.uid, W, H)}</defs><g class="geo-veh">` + track.vehicles.map((v, i) => vehGlyph(course.uid, colorVar(F.route.company), i)).join('') + '</g>';
   }
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" style="overflow:hidden" role="img" aria-label="Map of the network${zoom ? ', zoomed to the highlighted line' : ''}; the tables below list its links and stations">${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
   const svg = host.querySelector('svg');
-  if (track && course) startVehicles(svg.querySelector('.geo-veh'), track, course, rs, hits);
+  if (track && course) startVehicles(svg.querySelector('.geo-veh'), track.vehicles.map(v => ({ v, track, rs, route: F.route.route, at: t => vehicleAt(v, track, course.lanes, t) })), hits);
   svg.querySelector('.hit').addEventListener('mousemove', ev => {
     const rc = svg.getBoundingClientRect();
     const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
@@ -1214,8 +1210,7 @@ function glowRoad(stopPts, col, run, W, H, lane, evenPulses) {
   const delay = per => `animation-duration:${per}s;animation-delay:-${(now % per).toFixed(2)}s`;
   const uid = `gr${Math.floor(Math.random() * 1e9)}`;
   let defs = `<filter id="${uid}-blur" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feGaussianBlur stdDeviation="6"/></filter>` +
-    `<filter id="${uid}-soft" filterUnits="userSpaceOnUse" x="-${W}" y="-${H}" width="${3 * W}" height="${3 * H}"><feGaussianBlur stdDeviation="2.5"/></filter>` +
-    `<linearGradient id="${uid}-tail" gradientUnits="userSpaceOnUse" x1="-30" y1="0" x2="0" y2="0"><stop offset="0" style="stop-color:#fff;stop-opacity:0"/><stop offset="1" style="stop-color:#fff;stop-opacity:0.95"/></linearGradient>`;
+    `<filter id="${uid}-soft" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feGaussianBlur stdDeviation="2.5"/></filter>`;
   let road = '';
   let at = 0;
   for (let i = 0; i < n; i++) {
@@ -1281,12 +1276,33 @@ function vehicleAt(v, track, lanes, t) {
   const deg = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
   return { x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, at: false, f, over: (t - v.tick) / leg.t, deg };
 }
-/* Move the vehicle dots every frame while this map is on screen; each redraw of the map starts a new loop. */
+/* Filters and the tail gradient a map's vehicles use, under ids starting uid. */
+const vehDefs = (uid, W, H) =>
+  `<filter id="${uid}-vsoft" filterUnits="userSpaceOnUse" x="-${W}" y="-${H}" width="${3 * W}" height="${3 * H}"><feGaussianBlur stdDeviation="2.5"/></filter>` +
+  `<linearGradient id="${uid}-vtail" gradientUnits="userSpaceOnUse" x1="-30" y1="0" x2="0" y2="0"><stop offset="0" style="stop-color:#fff;stop-opacity:0"/><stop offset="1" style="stop-color:#fff;stop-opacity:0.95"/></linearGradient>`;
+/* One vehicle: a ring that pulses while it loads at a stop, else a glowing dot with a tail; placed by startVehicles. */
+const vehGlyph = (uid, col, i, op = 1, size = 1) =>
+  `<g${op < 1 ? ` opacity="${op}"` : ''}><circle class="geo-dwell" r="${6 * size}" fill="none" stroke="${col}" stroke-width="3" style="animation-delay:-${(i * 0.37 % 1.2).toFixed(2)}s"/>` +
+  `<line x1="${-30 * size}" y1="0" x2="0" y2="0" stroke="url(#${uid}-vtail)" stroke-width="${7 * size}" stroke-linecap="round"/>` +
+  `<circle r="${12 * size}" fill="${col}" opacity="0.5" filter="url(#${uid}-vsoft)"/>` +
+  `<circle r="${6 * size}" fill="#fff" stroke="${col}" stroke-width="2.5"/></g>`;
+/* Point and heading at fraction f along a polyline. */
+function polyAt(pts, f) {
+  const lens = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
+  let d = f * lens.reduce((a, b) => a + b, 0), i = 0;
+  while (i < lens.length - 1 && d > lens[i]) d -= lens[i++];
+  const a = pts[i], b = pts[i + 1] || a, u = lens[i] ? Math.min(1, d / lens[i]) : 0;
+  return { x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, deg: Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI };
+}
+/*
+ * Move the vehicle dots every frame while this map is on screen; each redraw of the map starts a new loop.
+ * items: per glyph in group, { v, track, rs, at: tick => position or null }.
+ */
 let vehLoop = 0;
-function startVehicles(group, track, course, rs, hits) {
+function startVehicles(group, items, hits) {
   const id = ++vehLoop;
   const els = [...group.children];
-  const vh = track.vehicles.map(v => { const h = { kind: 'v', v, track, rs, x: 0, y: 0 }; hits.push(h); return h; });
+  const vh = items.map(it => { const h = { kind: 'v', v: it.v, track: it.track, rs: it.rs, route: it.route, x: -1e9, y: -1e9 }; hits.push(h); return h; });
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let lastDraw = 0;
   const frame = now => {
@@ -1294,9 +1310,11 @@ function startVehicles(group, track, course, rs, hits) {
     if (!reduce || now - lastDraw > 1000) {
       lastDraw = now;
       const t = nowTick();
-      track.vehicles.forEach((v, i) => {
-        const p = vehicleAt(v, track, course.lanes, t);
+      items.forEach((it, i) => {
+        const p = it.at(t);
+        if (!p) { els[i].style.display = 'none'; vh[i].x = vh[i].y = -1e9; return; }
         vh[i].x = p.x; vh[i].y = p.y; vh[i].p = p; vh[i].t = t;
+        els[i].style.display = '';
         els[i].setAttribute('transform', `translate(${p.x.toFixed(1)},${p.y.toFixed(1)}) rotate(${p.deg.toFixed(1)})`);
         els[i].children[0].style.display = p.at ? '' : 'none';
         els[i].children[1].style.display = p.at ? 'none' : '';
@@ -1471,6 +1489,7 @@ function subwayMap(c, g) {
   let out = '';
   const segs = []; /* for label placement and hovering */
   const top = []; /* the highlighted line, drawn last over a halo */
+  const lanePts = new Map(); /* per link and line, the course drawn for that line */
   /* Lines: per link, side by side when several share it, bus feeders under rail. */
   const drawn = [...L.edges].sort((a, b) => Math.min(...a.lines.map(l => l.rail ? 0 : 1)) - Math.min(...b.lines.map(l => l.rail ? 0 : 1))).reverse();
   for (const e of drawn) {
@@ -1482,7 +1501,9 @@ function subwayMap(c, g) {
     for (const l of ls) {
       const off = at + width(l) / 2;
       at += width(l) + GAP;
-      const d = roundedD(offsetPath(pts, off), 26);
+      const opts = offsetPath(pts, off);
+      lanePts.set(`${e.a}-${e.b}|${l.route}`, { pts: opts, a: e.a });
+      const d = roundedD(opts, 26);
       if (F.route && on(l)) { top.push([d, l]); continue; }
       const op = (F.active && !on(l) ? 0.15 : 1) * (ui.hoverEdge && !sel ? 0.35 : 1);
       out += `<path d="${d}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${op}"/>`;
@@ -1531,16 +1552,45 @@ function subwayMap(c, g) {
     boxes.push(best.b);
     out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}"${F.active && !onAt(n) ? ' opacity="0.35"' : ''}>${esc(s.name)}</text>`;
   }
+  /* Vehicles of every line, where they are (from vehicle events), on their line's own course. */
+  const vitems = [];
+  for (const l of L.lines) {
+    const r = state.fleet.routes.find(x => x.route === l.route), track = r && vehicleTrack(c, r);
+    if (!track) continue;
+    const n = l.stops.length;
+    const leg = i => {
+      const a = l.stops[i], b = l.stops[(i + 1) % n], rec = lanePts.get(`${Math.min(a, b)}-${Math.max(a, b)}|${l.route}`);
+      if (rec) return a === rec.a ? rec.pts : [...rec.pts].reverse();
+      /* No direct link (a rail line's way back to its first stop): retrace the line's stops. */
+      if (i !== n - 1) return null;
+      const back = [];
+      for (let j = n - 2; j >= 0; j--) { const p = leg(j); if (!p) return null; back.push(...[...p].reverse()); }
+      return back;
+    };
+    for (const v of track.vehicles) vitems.push({ v, track, rs: r.stops, route: l.route, l, at: t => {
+      if (v.kind === 'a') { const [x, y] = P(L.pos.get(l.stops[v.i])); return { x, y, deg: 0, at: true }; }
+      const pts = leg(v.i);
+      if (!pts) return null;
+      const lg = track.legs[v.i], over = (t - v.tick) / lg.t, f = Math.max(0, Math.min(0.97, over));
+      return { ...polyAt(pts, f), at: false, f, over };
+    } });
+  }
+  const vuid = `sw${Math.floor(Math.random() * 1e9)}`;
+  if (vitems.length) out += `<defs>${vehDefs(vuid, W, H)}</defs><g class="geo-veh">` +
+    vitems.map((it, i) => vehGlyph(vuid, it.l.colour, i, F.active && !on(it.l) ? 0.25 : 1, it.l.rail ? 0.85 : 0.65)).join('') + '</g>';
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Subway-style map of the network: ${L.lines.length} lines, ${L.nodes.length} stations; the tables below list its links and stations">` +
     `<rect width="${W}" height="${H}" fill="var(--surface-1)"/>${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
 
   const owner = l => companyName(l.company);
   $('cn-legend').innerHTML = L.lines.map(l => `<button class="lg${F.active && !on(l) ? ' dim' : ''}" data-r="${l.route}" aria-pressed="${ui.hl === l.route}" title="${ui.hl === l.route ? 'Stop highlighting' : 'Highlight this line'}"><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${lineKind(l.rail ? 'train' : 'road', c)}: ${esc(lineLabel(l.names, l.rail))}&nbsp;<span style="color:var(--text-secondary)">(${esc(owner(l))})</span></button>`).join('') +
+    (vitems.length ? '<span>Dots: vehicles where they are, on their line (a ring while loading at a stop); hover one for details, click it to highlight its line.</span>'
+      : '<span>Turn on <code>mqtt vehicle_events on</code> to see vehicles on the map.</span>') +
     `<span><button id="cn-svg">Download SVG</button></span>`;
   $('cn-legend').querySelectorAll('button.lg').forEach(b => b.addEventListener('click', () => pickLine(ui.hl === +b.dataset.r ? null : +b.dataset.r)));
   $('cn-svg').addEventListener('click', () => {
     const svg = host.querySelector('svg').cloneNode(true);
     svg.querySelector('.hit').remove();
+    svg.querySelectorAll('.geo-veh').forEach(x => x.remove()); /* the map, not a moment of it */
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     svg.setAttribute('font-family', 'system-ui, -apple-system, "Segoe UI", sans-serif');
     svg.setAttribute('width', svg.viewBox.baseVal.width);
@@ -1555,9 +1605,14 @@ function subwayMap(c, g) {
   });
 
   const svg = host.querySelector('svg');
+  const vhits = [];
+  if (vitems.length) startVehicles(svg.querySelector('.geo-veh'), vitems, vhits);
   const hitAt = ev => {
     const rc = svg.getBoundingClientRect();
     const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    let veh = null;
+    for (const h of vhits) { const d = Math.hypot(h.x - mx, h.y - my); if (d < 9 && (!veh || d < veh.d)) veh = { d, h }; }
+    if (veh) return { veh: veh.h, near: null, he: null };
     let near = null;
     for (const n of L.nodes) { const [x, y] = P(L.pos.get(n)); const d = Math.hypot(x - mx, y - my) - stationR.get(n); if (d < 6 && (!near || d < near.d)) near = { d, n }; }
     let ne = null;
@@ -1567,21 +1622,23 @@ function subwayMap(c, g) {
       const d = Math.hypot(sg.a[0] + u * dx - mx, sg.a[1] + u * dy - my);
       if (d < 10 && (!ne || d < ne.d)) ne = { d, e: sg.e };
     }
-    return { near, he: ne ? ne.e : null };
+    return { veh: null, near, he: ne ? ne.e : null };
   };
   /* Clicking a link or station highlights a line there; clicking again moves on to the next line through it. */
   svg.querySelector('.hit').addEventListener('click', ev => {
-    const { near, he } = hitAt(ev);
+    const { veh, near, he } = hitAt(ev);
+    if (veh) { pickLine(veh.route); return; }
     const ls = (near ? [...L.linesAt.get(near.n)] : he ? he.lines : []).sort((a, b) => a.index - b.index);
     if (!ls.length) { if (ui.hl !== null) pickLine(null); return; }
     const i = ls.findIndex(l => l.route === ui.hl);
     pickLine(i === ls.length - 1 && ls.length === 1 ? null : ls[(i + 1) % ls.length].route);
   });
   svg.querySelector('.hit').addEventListener('mousemove', ev => {
-    const { near, he } = hitAt(ev);
+    const { veh, near, he } = hitAt(ev);
     if (he !== ui.hoverEdge) { ui.hoverEdge = he; subwayMap(c, g); }
-    host.querySelector('.hit').style.cursor = near || he ? 'pointer' : '';
+    host.querySelector('.hit').style.cursor = veh || near || he ? 'pointer' : '';
     const row = (k, v) => `<div class="r"><span class="n">${k}</span><span class="v">${v}</span></div>`;
+    if (veh) { $('tip').innerHTML = vehicleTip(veh, row); showTip(ev); return; }
     if (near) { $('tip').innerHTML = stationTip(L.st.get(near.n), row) + row('Lines', L.linesAt.get(near.n).size); showTip(ev); return; }
     if (he) {
       const A = L.st.get(he.a).name, B = L.st.get(he.b).name;

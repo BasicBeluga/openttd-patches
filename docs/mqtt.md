@@ -249,7 +249,11 @@ short of the stop when overdue; hovering one gives these figures. Live, dots mov
 messages at the server's measured tick rate (for up to 3 s without news); a replay shows the
 last recorded moment. Without vehicle events the vehicles are pulses evenly spaced along the
 route, one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s).
-The course is straight from stop to stop, since the bridge does not send the track's path. Motion
+The course is straight from stop to stop, since the bridge does not send the track's path.
+With vehicle events the subway map shows every line's vehicles the same way, each on its own
+line's course (a rail line's way back to its first stop retraces its stops), faded with their
+line when another line is highlighted; hovering one gives its figures and clicking it
+highlights its line. "Download SVG" leaves the vehicles out. Motion
 stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
