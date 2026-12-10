@@ -15,3 +15,4 @@ docs/source/*
 !/mqtt-test/newgrf/firs.grf
 !/mqtt-test/newgrf/README.md
 /mqtt-test/.map*.cfg
+/mqtt-test/models/__pycache__

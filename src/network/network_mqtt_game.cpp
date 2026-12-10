@@ -513,15 +513,29 @@ static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t
 			detail = static_cast<uint8_t>(std::min<uint>(255, hs->population / parts));
 			break;
 		}
-		case TileType::Station:
+		case TileType::Station: {
 			cls = MTC_STATION;
-			detail = static_cast<uint8_t>(GetStationType(t));
+			/* Type in the low nibble, the tile graphics (layout) in the high one, so the 3D view can pick a model.
+			 * A NewGRF rail station or waypoint layout counts as the plain platform of its axis; airport tiles,
+			 * which have more graphics than fit, as 0. */
+			const StationType type = GetStationType(t);
+			uint gfx = GetStationGfx(t);
+			if ((type == StationType::Rail || type == StationType::RailWaypoint) && gfx >= 8) gfx &= 1;
+			if (type == StationType::Airport || gfx > 15) gfx = 0;
+			detail = static_cast<uint8_t>(to_underlying(type) | (gfx << 4));
 			extra = owner();
 			break;
-		case TileType::Industry:
+		}
+		case TileType::Industry: {
 			cls = MTC_INDUSTRY;
 			detail = static_cast<uint8_t>(GetIndustryType(t));
+			/* The original tile graphics drawn here (for a NewGRF tile, the original tile it substitutes), so the
+			 * 3D view can pick a model; 255 for none. */
+			IndustryGfx gfx = GetIndustryGfx(t);
+			if (gfx >= NEW_INDUSTRYTILEOFFSET) gfx = GetIndustryTileSpec(gfx)->grf_prop.subst_id;
+			extra = gfx < NEW_INDUSTRYTILEOFFSET ? static_cast<uint8_t>(gfx) : 255;
 			break;
+		}
 		case TileType::TunnelBridge:
 			cls = IsTunnel(t) ? MTC_TUNNEL : MTC_BRIDGE_HEAD;
 			detail = static_cast<uint8_t>(to_underlying(GetTunnelBridgeTransportType(t)) | (to_underlying(GetTunnelBridgeDirection(t)) << 2));
@@ -599,6 +613,8 @@ void NetworkMqttPublishMap()
 		{"landscape", to_underlying(_settings_game.game_creation.landscape)},
 		{"snow_line", _settings_game.game_creation.landscape == LandscapeType::Arctic ? GetSnowLine() : -1},
 		{"planes", {"height", "class", "detail", "extra"}},
+		{"industry_gfx", true}, // industry tiles carry their tile graphics in "extra"
+		{"station_gfx", true}, // station tiles carry their tile graphics in the high nibble of "detail"
 		{"towns", std::move(towns)},
 		{"industries", std::move(industries)},
 		{"industry_types", std::move(industry_types)},

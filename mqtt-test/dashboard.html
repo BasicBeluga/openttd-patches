@@ -548,6 +548,7 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
         <label>Height <input id="hscale" type="range" min="0.5" max="6" step="0.25" value="2" aria-label="Height exaggeration"></label>
         <label><input id="o-build" type="checkbox" checked> Buildings and industries</label>
         <label><input id="o-models" type="checkbox" checked> Detailed houses (OpenGFX)</label>
+        <label><input id="o-textures" type="checkbox" checked> Textured land, trees and industries (OpenGFX)</label>
         <label><input id="o-trees" type="checkbox" checked> Trees</label>
         <label><input id="o-labels" type="checkbox" checked> Town names</label>
         <label><input id="o-owner" type="checkbox"> Colour by owner</label>
@@ -578,6 +579,7 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
 
 <!-- Optional: 3D house models made from the OpenGFX sprites by models/house_models.py. Without it, houses are plain blocks. -->
 <script src="house_models.js"></script>
+<script src="tile_models.js"></script>
 <script>
 /* ---------- 3D world view: map/tiles drawn with plain WebGL2 ---------- */
 const World = (() => {
@@ -591,6 +593,7 @@ const CLS = ['Void', 'Grass', 'Rough land', 'Rocks', 'Farm fields', 'Snow', 'Des
   'House', 'Industry', 'Rail', 'Rail depot', 'Road', 'Level crossing', 'Road depot',
   'Station', 'Tunnel', 'Bridge head', 'Object'];
 const C = Object.fromEntries(CLS.map((n, i) => [n.toUpperCase().replace(/ /g, '_'), i]));
+C.ROUGH = C.ROUGH_LAND; C.FIELDS = C.FARM_FIELDS; C.CROSSING = C.LEVEL_CROSSING; // the short names the code uses
 const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 const GROUND = {
   [C.GRASS]: '#79a84a', [C.ROUGH]: '#7d8f4c', [C.ROCKS]: '#9a958a', [C.FIELDS]: '#b8a45a', [C.SNOW]: '#eef2f5',
@@ -616,7 +619,7 @@ const OBJECT = ['Transmitter', 'Lighthouse', 'Statue', 'Owned land', 'Company HQ
 /* ---------- state ---------- */
 let world = null; // decoded map
 let hScale = 2;
-const opts = { build: true, trees: true, labels: true, owner: false, models: true };
+const opts = { build: true, trees: true, labels: true, owner: false, models: true, textures: true };
 
 /* ---------- house models ---------- */
 /*
@@ -638,6 +641,82 @@ function houseModel(w, x, y, type) {
   if (!per) return -1;
   const X = x * 16, Y = y * 16;
   return per[(((X >> 4) ^ (X >> 6) ^ (Y >> 4)) - (Y >> 6)) & 3];
+}
+
+/* ---------- ground textures, trees and industries ---------- */
+/*
+ * tile_models.js (window.TILE_MODELS), made from OpenGFX like the houses: per climate, the flat ground sprites
+ * (grass, rough land, rocks, fields, snow or desert, water, every rail and road combination, level crossings)
+ * unprojected onto a tile, as atlas coordinates of the tile's corners; each tree sprite on two crossed upright
+ * quads, with its transparent pixels kept; and a textured model for every original industry tile.
+ */
+const TM = window.TILE_MODELS || null;
+const tmGroundRGB = TM ? TM.ground_colours.map(g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v ? hex(v) : null]))) : [];
+const tmColour = TM ? TM.colours.map(c => (c ? hex(c) : null)) : [];
+let tmTex = null; // the atlas texture, once decoded
+const tmOn = () => !!(tmTex && opts.textures);
+const popcount = n => { n >>>= 0; let c = 0; while (n) { n &= n - 1; c++; } return c; };
+/* Name of the ground texture for tile i, as the game picks its ground sprite; null to keep the plain colour. */
+function groundKey(w, x, y, i) {
+  const cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
+  switch (cls) {
+    case C.GRASS: return 'grass' + (det & 3);
+    case C.ROUGH: { // GB(TileHash(x, y), 4, 3) picks one of eight, which repeat five sprites
+      const X = x * 16, Y = y * 16, th = ((X >> 4) ^ (X >> 6) ^ (Y >> 4)) - (Y >> 6);
+      return 'rough' + [0, 1, 2, 3, 4, 0, 1, 2][(th >> 4) & 7];
+    }
+    case C.ROCKS: return 'rocks';
+    case C.FIELDS: return 'fields' + Math.min(8, ext);
+    case C.SNOW: case C.DESERT: return 'snow' + (det & 3);
+    case C.TREES: {
+      const g = det >> 4; // grass, rough, snow or desert, shore, rough with snow
+      return g === 1 ? 'rough0' : g === 2 || g === 4 ? 'snow3' : g === 3 ? 'bare' : 'grass3';
+    }
+    case C.SEA: case C.RIVER: case C.CANAL: case C.LOCK: case C.SHIP_DEPOT: return 'water';
+    case C.COAST: return 'sand';
+    case C.RAIL: return (det & 63) ? 'rail' + (det & 63) : 'grass3';
+    case C.ROAD: {
+      const bits = det & 15;
+      if (!bits) return 'grass3';
+      /* Town roads have pavement; above the snow line, snow. */
+      if (w.landscape === 1 && w.snow_line >= 0 && w.height[i] > w.snow_line) return 'roads' + bits;
+      return (ext === 15 ? 'roadp' : 'road') + bits;
+    }
+    case C.CROSSING: return (ext === 15 ? 'crossp' : 'cross') + (det === 0 ? 1 : 0); // by the rail's axis
+    case C.BRIDGE_HEAD: { // transport type in bits 0-1, direction in bits 2-3: straight track or road along it
+      const along = ((det >> 2) & 1) === 0; // NE or SW: along x
+      return (det & 3) === 0 ? (along ? 'rail1' : 'rail2') : (det & 3) === 1 ? (along ? 'road10' : 'road5') : null;
+    }
+    case C.RAIL_DEPOT: case C.ROAD_DEPOT: case C.OBJECT: return 'grass3';
+    default: return null;
+  }
+}
+/*
+ * Model of the station, depot or object on tile i, from the game's sprite layouts, or -1. Station tiles carry
+ * their layout only in snapshots that say so (and airports never). A company headquarters is 2x2 tiles: which
+ * part a tile is follows from its neighbours; its size is not in the snapshot, so all are drawn medium-sized.
+ */
+function layoutModel(w, x, y, i) {
+  if (!tmOn() || !opts.build) return -1;
+  const cls = w.cls[i], det = w.detail[i], L = w.landscape;
+  let m;
+  if (cls === C.STATION) m = w.station_gfx ? (TM.stations[L][det & 15] || [])[det >> 4] : undefined;
+  else if (cls === C.RAIL_DEPOT) m = TM.rail_depots[L][det & 3];
+  else if (cls === C.ROAD_DEPOT) m = TM.road_depots[L][det & 3];
+  else if (cls === C.OBJECT && det < 4) m = TM.objects[L][det];
+  else if (cls === C.OBJECT && det === 4) {
+    const hqAt = j => j >= 0 && w.cls[j] === C.OBJECT && w.detail[j] === 4 && w.extra[j] === w.extra[i];
+    /* The north part has no headquarters tile north-east (x - 1) or north-west (y - 1) of it. */
+    const px = x > 0 && hqAt(i - 1) && !(x > 1 && hqAt(i - 2)) ? 1 : 0, py = y > 0 && hqAt(i - w.size_x) && !(y > 1 && hqAt(i - 2 * w.size_x)) ? 1 : 0;
+    m = TM.hq[L][2 * 4 + py * 2 + px];
+  }
+  return m === undefined ? -1 : m;
+}
+/* Model of the industry tile i, or -1. Only snapshots that say so carry the tile graphics. */
+function industryModel(w, i) {
+  if (!tmOn() || !opts.build || !w.industry_gfx) return -1;
+  const per = TM.industries[w.landscape], gfx = w.extra[i];
+  return per && gfx < per.length ? per[gfx] : -1;
 }
 
 /* ---------- decoding ---------- */
@@ -687,6 +766,7 @@ function shade(col, nx, ny, nz) {
   const k = 0.5 + 0.55 * d;
   return [col[0] * k, col[1] * k, col[2] * k];
 }
+const FLAT_LIGHT = shade([1, 1, 1], 0, 1, 0)[0];
 function tri(buf, p, q, r, col, flat) {
   let c = col;
   if (!flat) {
@@ -717,7 +797,29 @@ function rand(i, k) { let h = (i * 374761393 + k * 668265263) | 0; h = Math.imul
 /* Full-detail meshes for tiles x0..x1-1, y0..y1-1. */
 function buildMeshes(w, x0, y0, x1, y1) {
   const SX = w.size_x, SY = w.size_y, H = w.height, S = hScale * 0.5;
-  const terrain = new Buf(), decal = new Buf(), solid = new Buf(), tex = new Buf();
+  const terrain = new Buf(), decal = new Buf(), solid = new Buf(), tex = new Buf(), ttex = new Buf();
+  const textured = tmOn(), G = textured ? TM.ground[w.landscape] : null;
+  /* A textured triangle of the terrain: corners as [world point, corner index N W S E], lit as its slope is. */
+  const gtri = (uv, a, b, c) => {
+    const p = a[0], q = b[0], r = c[0];
+    const ux = q[0] - p[0], uy = q[1] - p[1], uz = q[2] - p[2], vx = r[0] - p[0], vy = r[1] - p[1], vz = r[2] - p[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    const l = shade([1, 1, 1], nx, ny, nz)[0] / FLAT_LIGHT;
+    for (const [pt, k] of [a, b, c]) ttex.push6(pt[0], pt[1], pt[2], uv[k * 2], uv[k * 2 + 1], l);
+  };
+  /* A textured model (game units, z scaled like the houses) at tile (x, y), offset (ox, oy) game units, from height z0. */
+  /* cc: 1 + the company colour its company-coloured texels take, 0 for none; the shader reads it from the light. */
+  const model = (M, x, y, ox, oy, z0, cc = 0) => {
+    for (let k = 0; k < M.length; k += 6) ttex.push6(y + (oy + M[k + 1]) / 16, z0 + M[k + 2] * HM_Z, x + (ox + M[k]) / 16, M[k + 3], M[k + 4], M[k + 5] + 4 * cc);
+  };
+  const ccOf = o => { const c = w.companyById.get(o); return c ? c.colour + 1 : 0; };
+  /* A model on a levelled foundation, as the game builds on slopes. */
+  const onFoundation = (mi, x, y, n, wv, e, s, cc) => {
+    const lo = Math.min(n, wv, e, s), hi = Math.max(n, wv, e, s);
+    if (hi > lo + 1e-3) box(solid, y, x, y + 1, x + 1, lo, hi, FOUNDATION);
+    model(TM.models[mi], x, y, 0, 0, hi + 0.01, cc);
+  };
   const hAt = (x, y) => H[Math.min(y, SY - 1) * SX + Math.min(x, SX - 1)] * S;
   /* Height on a tile at local (u along x, v along y), on the two triangles the tile is drawn as. */
   const zOn = (x, y, u, v) => {
@@ -746,10 +848,18 @@ function buildMeshes(w, x0, y0, x1, y1) {
       if (opts.owner && (cls === C.RAIL || cls === C.STATION || cls === C.RAIL_DEPOT)) { const oc = ownerCol(ext); if (oc) g = oc.map(v => v * 0.6 + 0.25); }
       const n = hAt(x, y), wv = hAt(x + 1, y), e = hAt(x, y + 1), s = hAt(x + 1, y + 1);
       const N = [y, n, x], W = [y, wv, x + 1], E = [y + 1, e, x], So = [y + 1, s, x + 1];
-      if (Math.abs(n - s) > Math.abs(wv - e)) { tri(terrain, W, E, N, g); tri(terrain, W, E, So, g); }
+      const gk = textured && !(opts.owner && (cls === C.RAIL || cls === C.RAIL_DEPOT)) ? groundKey(w, x, y, i) : null, uv = gk && G[gk];
+      if (uv) {
+        if (Math.abs(n - s) > Math.abs(wv - e)) { gtri(uv, [W, 1], [E, 3], [N, 0]); gtri(uv, [W, 1], [E, 3], [So, 2]); }
+        else { gtri(uv, [N, 0], [So, 2], [W, 1]); gtri(uv, [N, 0], [So, 2], [E, 3]); }
+      } else if (Math.abs(n - s) > Math.abs(wv - e)) { tri(terrain, W, E, N, g); tri(terrain, W, E, So, g); }
       else { tri(terrain, N, So, W, g); tri(terrain, N, So, E, g); }
 
-      if (cls === C.RAIL || cls === C.CROSSING) {
+      if (uv && (cls === C.RAIL || cls === C.CROSSING || cls === C.RIVER || cls === C.CANAL || cls === C.LOCK)) {
+        /* The texture has the track, the crossing or the water. */
+      } else if (uv && cls === C.ROAD) {
+        for (let b = 0; b < 4; b++) if (det & (16 << b)) seg(x, y, .5, .5, ...ROADEND[b], 0.1, TRAM, 0.035);
+      } else if (cls === C.RAIL || cls === C.CROSSING) {
         const bits = cls === C.CROSSING ? (det === 0 ? 2 : 1) : det & 63;
         const col = opts.owner ? (ownerCol(ext) || RAIL) : RAIL;
         if (cls === C.CROSSING) seg(x, y, ...(det === 0 ? [0, .5, 1, .5] : [.5, 0, .5, 1]), 0.55, ROAD, 0.02);
@@ -775,11 +885,19 @@ function buildMeshes(w, x0, y0, x1, y1) {
         const ht = 0.3 + Math.sqrt(det) * 0.13;
         const col = HOUSE[ext % HOUSE.length];
         box(solid, y + .12, x + .12, y + .88, x + .88, base, base + ht, col, col.map(v => v * 0.75));
+      } else if (cls === C.INDUSTRY && industryModel(w, i) >= 0) {
+        const lo = Math.min(n, wv, e, s);
+        if (base > lo + 1e-3) box(solid, y, x, y + 1, x + 1, lo, base, FOUNDATION);
+        model(TM.models[industryModel(w, i)], x, y, 0, 0, base + 0.01);
       } else if (cls === C.INDUSTRY) {
         const col = INDUSTRY[det % INDUSTRY.length], ht = 0.5 + (det * 37 % 7) * 0.12;
         box(solid, y + .04, x + .04, y + .96, x + .96, base, base + ht, col, col.map(v => v * 0.85));
+      } else if (cls === C.STATION && layoutModel(w, x, y, i) >= 0) {
+        onFoundation(layoutModel(w, x, y, i), x, y, n, wv, e, s, ccOf(ext));
+      } else if ((cls === C.RAIL_DEPOT || cls === C.ROAD_DEPOT || cls === C.OBJECT) && layoutModel(w, x, y, i) >= 0) {
+        onFoundation(layoutModel(w, x, y, i), x, y, n, wv, e, s, ccOf(ext));
       } else if (cls === C.STATION) {
-        const oc = ownerCol(ext) || hex('#9a9a9a'), st = det;
+        const oc = ownerCol(ext) || hex('#9a9a9a'), st = det & 15;
         if (st === 0 || st === 7) box(solid, y + .08, x + .08, y + .92, x + .92, base, base + .12, hex('#b4b4b4'), oc.map(v => v * .5 + .35));
         else if (st === 2 || st === 3 || st === 8) box(solid, y + .2, x + .2, y + .8, x + .8, base, base + .18, oc, oc);
         else if (st === 1) box(solid, y, x, y + 1, x + 1, base, base + .03, hex('#7d7d7d'));
@@ -795,6 +913,17 @@ function buildMeshes(w, x0, y0, x1, y1) {
         else if (det === 2) box(solid, y + .3, x + .3, y + .7, x + .7, base, base + .7, hex('#c9b27a'));
         else if (det === 4) { const oc = ownerCol(ext) || hex('#888888'); box(solid, y + .05, x + .05, y + .95, x + .95, base, base + 1.4, hex('#c7c2b8'), oc); }
         else if (det >= 5) box(solid, y + .2, x + .2, y + .8, x + .8, base, base + .4, hex('#9a9184'));
+      } else if (cls === C.TREES && opts.trees && textured) {
+        /* As DrawTreeTileOverlay: the tile's hash picks one of four layouts of sprites and of positions. */
+        const count = Math.max(1, Math.min(4, det & 7)), tmp = popcount(i + x * 16 + y * 16), g = det >> 4;
+        let index = (tmp & 3) + (ext << 2);
+        if ((g === 2 || g === 4) && index >= 12 << 2 && index < 20 << 2) index += 164 - (12 << 2);
+        const row = TM.trees[index], at = TM.tree_xy[(tmp >> 2) & 3];
+        if (row) for (let k = 0; k < count; k++) {
+          if (row[k] < 0) continue;
+          const [tx, ty] = at[k];
+          model(TM.models[row[k]], x, y, tx, ty, zOn(x, y, tx / 16, ty / 16));
+        }
       } else if (cls === C.TREES && opts.trees) {
         const count = Math.max(1, det & 7);
         const snowy = (det >> 4) === 2 || (det >> 4) === 4;
@@ -816,7 +945,7 @@ function buildMeshes(w, x0, y0, x1, y1) {
     if (along) box(solid, wx0 + .25, wz0 + .5, wx1 - .25, wz1 - .5, z - .12, z, col);
     else box(solid, wx0 + .5, wz0 + .25, wx1 - .5, wz1 - .25, z - .12, z, col);
   }
-  return { terrain, decal, solid, tex };
+  return { terrain, decal, solid, tex, ttex };
 }
 
 /* ---------- WebGL ---------- */
@@ -863,7 +992,16 @@ function initGL() {
     in vec3 p; in vec2 t; in float l; uniform mat4 m; uniform vec2 asz; out vec2 vt; out float vl; out float d; out highp vec3 wp;
     void main() { gl_Position = m * vec4(p, 1.0); vt = t / asz; vl = l; d = gl_Position.w; wp = p; }`;
   const tfs = fs.replace('in vec3 vc;', 'in vec2 vt; in float vl; uniform sampler2D atlas;')
-    .replace('vec3 col = vc;', 'vec3 vc = texture(atlas, vt).rgb * vl;\n      vec3 col = vc;');
+    .replace('vec3 col = vc;', `vec4 tx = texture(atlas, vt);
+      if (tx.a < 0.25) discard;
+      /* The light carries 4 x (1 + company colour) for models drawn in a company's colour; texels with alpha
+         about 0.5 are in the company colour, recoloured from their brightness as the game's recolour ramps do. */
+      float ci = floor(vl / 4.0 + 0.001), lt = vl - ci * 4.0;
+      vec3 tc = tx.rgb;
+      if (ci > 0.5 && tx.a < 0.75) tc = ccol[int(ci) - 1] * (0.3 + 1.6 * dot(tx.rgb, vec3(0.3, 0.59, 0.11)));
+      vec3 vc = tc * lt;
+      vec3 col = vc;`)
+    .replace('uniform sampler2D atlas;', 'uniform sampler2D atlas; uniform vec3 ccol[16];');
   tprog = gl.createProgram();
   gl.attachShader(tprog, sh(gl.VERTEX_SHADER, tvs)); gl.attachShader(tprog, sh(gl.FRAGMENT_SHADER, tfs));
   gl.linkProgram(tprog);
@@ -885,6 +1023,32 @@ async function loadHouseModels() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   hmTex = t;
+  resetLod();
+}
+/* Decode the tile atlas and its transparency mask into one RGBA texture, then rebuild. */
+async function loadTileModels() {
+  if (!TM || !gl) return;
+  const [img, msk] = await Promise.all([TM.atlas, TM.mask].map(b => createImageBitmap(new Blob([base64Bytes(b)], { type: 'image/png' }))));
+  const cv = document.createElement('canvas');
+  cv.width = TM.atlas_w; cv.height = TM.atlas_h;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(msk, 0, 0);
+  const a = cx.getImageData(0, 0, cv.width, cv.height).data;
+  cx.clearRect(0, 0, cv.width, cv.height);
+  cx.drawImage(img, 0, 0);
+  const id = cx.getImageData(0, 0, cv.width, cv.height), px = id.data;
+  for (let k = 3; k < px.length; k += 4) { const v = a[k - 1]; px[k] = v < 64 ? 0 : v < 192 ? 128 : 255; } // transparent, company colour, opaque
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cv.width, cv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  /* Up to 8× smaller: textures have 4 texels of border, so coarser levels would mix in their neighbours. */
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  tmTex = t;
   resetLod();
 }
 function uploadTex(buf) {
@@ -929,7 +1093,15 @@ function tileColour(w, i) {
     if (mi >= 0 && hmColour[mi]) return hmColour[mi];
     return HOUSE[ext % HOUSE.length].map(v => v * 0.8 + 0.08);
   }
-  if (cls === C.INDUSTRY) return INDUSTRY[det % INDUSTRY.length];
+  if (cls === C.INDUSTRY) {
+    const mi = industryModel(w, i);
+    return mi >= 0 && tmColour[mi] ? tmColour[mi] : INDUSTRY[det % INDUSTRY.length];
+  }
+  if (tmOn() && cls !== C.TREES && cls !== C.RAIL && cls !== C.ROAD && cls !== C.CROSSING) {
+    /* Natural ground: the mean colour of its texture, so it looks the same from afar. */
+    const k = groundKey(w, i % w.size_x, (i / w.size_x) | 0, i), c = k && tmGroundRGB[w.landscape][k];
+    if (c) return c;
+  }
   if (cls === C.ROAD || cls === C.CROSSING) return [0.42, 0.43, 0.44];
   if (cls === C.RAIL) return [0.35, 0.31, 0.27];
   if (cls === C.TREES) return (det >> 4) === 2 ? GROUND_RGB[w.landscape === 2 ? C.DESERT : C.SNOW] : [0.25, 0.47, 0.2];
@@ -943,7 +1115,10 @@ function standHeight(w, i) {
     if (mi >= 0) return Math.max(0.05, HM.heights[mi] * HM_Z);
     return 0.3 + Math.sqrt(det) * 0.13;
   }
-  if (cls === C.INDUSTRY) return 0.5 + (det * 37 % 7) * 0.12;
+  if (cls === C.INDUSTRY) {
+    const mi = industryModel(w, i);
+    return mi >= 0 ? Math.max(0.05, TM.heights[mi] * HM_Z) : 0.5 + (det * 37 % 7) * 0.12;
+  }
   if (cls === C.RAIL_DEPOT || cls === C.ROAD_DEPOT) return 0.55;
   return 0;
 }
@@ -1042,24 +1217,24 @@ function buildCells(w, cx, cy, L) {
     }
   }
   chunkSkirts(w, terrain, cx, cy, L, (x, y) => { const k = (((y - y0) / L) | 0) * nC + (((x - x0) / L) | 0); return [cols[k * 3], cols[k * 3 + 1], cols[k * 3 + 2]]; });
-  return { terrain: upload(terrain), decal: null, solid: upload(solid), tex: null };
+  return { terrain: upload(terrain), decal: null, solid: upload(solid), tex: null, ttex: null };
 }
 function buildChunk(w, cx, cy, L) {
   if (L > 1) return buildCells(w, cx, cy, L);
   const m = buildMeshes(w, cx * CH, cy * CH, (cx + 1) * CH, (cy + 1) * CH);
   if (w.size_x * w.size_y > FULL_TILES) chunkSkirts(w, m.terrain, cx, cy, 1, (x, y) => tileColour(w, y * w.size_x + x));
-  return { terrain: upload(m.terrain), decal: upload(m.decal), solid: upload(m.solid), tex: uploadTex(m.tex) };
+  return { terrain: upload(m.terrain), decal: upload(m.decal), solid: upload(m.solid), tex: uploadTex(m.tex), ttex: uploadTex(m.ttex) };
 }
 /* Level changes cross-fade over FADE_MS: each chunk entry keeps what it replaced (another level's meshes, or
    'coarse' for the global mesh) until the fade ends; a chunk going back to the global mesh fades out in lod.dying. */
 let FADE_MS = 400;
-const freeSet = g => { if (g && g !== 'coarse') { free(g.terrain); free(g.decal); free(g.solid); free(g.tex); } };
+const freeSet = g => { if (g && g !== 'coarse') { free(g.terrain); free(g.decal); free(g.solid); free(g.tex); free(g.ttex); } };
 function dropDetail(key) {
   const d = lod.detail.get(key);
   if (!d) return;
   lod.detail.delete(key);
   freeSet(d.prev);
-  if (lod.supers.length) { freeSet(lod.dying.get(key)); lod.dying.set(key, { terrain: d.terrain, decal: d.decal, solid: d.solid, tex: d.tex, start: performance.now() }); }
+  if (lod.supers.length) { freeSet(lod.dying.get(key)); lod.dying.set(key, { terrain: d.terrain, decal: d.decal, solid: d.solid, tex: d.tex, ttex: d.ttex, start: performance.now() }); }
   else freeSet(d);
 }
 /* Free every chunk mesh at once, without fading (new map, height or layer change). */
@@ -1110,7 +1285,7 @@ function updateDetail(budgetMs = 12) {
     const g = buildChunk(world, c.cx, c.cy, c.level), old = lod.detail.get(c.key), dying = lod.dying.get(c.key);
     /* What this chunk showed until now fades out as the new level fades in. */
     let prev = lod.supers.length ? 'coarse' : null;
-    if (old) { freeSet(old.prev); prev = { terrain: old.terrain, decal: old.decal, solid: old.solid, tex: old.tex }; }
+    if (old) { freeSet(old.prev); prev = { terrain: old.terrain, decal: old.decal, solid: old.solid, tex: old.tex, ttex: old.ttex }; }
     else if (dying) { lod.dying.delete(c.key); prev = dying; }
     lod.detail.set(c.key, { ...g, level: c.level, prev, start: performance.now() });
   }
@@ -1192,12 +1367,12 @@ function frame() {
   const sky = cssColour('--sky-bottom');
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const m = matrix();
-  for (const P of tprog && hmTex ? [tprog, prog] : [prog]) {
+  for (const P of tprog && (hmTex || tmTex) ? [tprog, prog] : [prog]) {
     gl.useProgram(P);
     gl.uniformMatrix4fv(gl.getUniformLocation(P, 'm'), false, m);
     gl.uniform3fv(gl.getUniformLocation(P, 'fog'), sky);
     gl.uniform2f(gl.getUniformLocation(P, 'fr'), cam.dist * 1.2, cam.dist * 3.5 + 200);
-    if (P === tprog) { gl.uniform2f(gl.getUniformLocation(P, 'asz'), HM.atlas_w, HM.atlas_h); gl.uniform1i(gl.getUniformLocation(P, 'atlas'), 0); }
+    if (P === tprog) { gl.uniform1i(gl.getUniformLocation(P, 'atlas'), 0); gl.uniform3fv(gl.getUniformLocation(P, 'ccol'), new Float32Array(COMPANY.flat())); }
     heatUniforms(P);
   }
   const more = updateDetail();
@@ -1244,11 +1419,13 @@ function frame() {
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4);
   layer('decal');
   gl.disable(gl.POLYGON_OFFSET_FILL);
-  if (tprog && hmTex) {
+  if (tprog && (hmTex || tmTex)) {
     gl.useProgram(tprog);
     uMode = gl.getUniformLocation(tprog, 'mode'); uFade = gl.getUniformLocation(tprog, 'fade');
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hmTex);
-    layer('tex');
+    const asz = gl.getUniformLocation(tprog, 'asz');
+    gl.activeTexture(gl.TEXTURE0);
+    if (tmTex) { gl.bindTexture(gl.TEXTURE_2D, tmTex); gl.uniform2f(asz, TM.atlas_w, TM.atlas_h); layer('ttex'); }
+    if (hmTex) { gl.bindTexture(gl.TEXTURE_2D, hmTex); gl.uniform2f(asz, HM.atlas_w, HM.atlas_h); layer('tex'); }
     gl.useProgram(prog);
     uMode = gl.getUniformLocation(prog, 'mode'); uFade = gl.getUniformLocation(prog, 'fade');
   }
@@ -1317,7 +1494,7 @@ function describe(x, y) {
   const i = y * world.size_x + x, cls = world.cls[i], det = world.detail[i], ext = world.extra[i];
   let what = CLS[cls] || 'Unknown', more = [];
   const owner = id => { const c = world.companyById.get(id); return c ? c.name : id === 15 ? 'Town' : null; };
-  if (cls === C.STATION) what = STATION[det] || 'Station';
+  if (cls === C.STATION) what = STATION[det & 15] || 'Station';
   if (cls === C.OBJECT) what = OBJECT[det] || 'Object';
   if (cls === C.TUNNEL || cls === C.BRIDGE_HEAD) what = `${TRANSPORT[det & 3] || ''} ${cls === C.TUNNEL ? 'tunnel' : 'bridge'}`;
   if (cls === C.TREES) more.push(`${det & 7} tree${(det & 7) === 1 ? '' : 's'}`);
@@ -1419,6 +1596,8 @@ $('hscale').addEventListener('input', e => { hScale = +e.target.value; clearTime
 for (const [id, k] of [['o-build', 'build'], ['o-trees', 'trees'], ['o-owner', 'owner']]) $(id).addEventListener('change', e => { opts[k] = e.target.checked; rebuild(); });
 $('o-models').addEventListener('change', e => { opts.models = e.target.checked; resetLod(); });
 if (!HM) $('o-models').parentElement.style.display = 'none';
+$('o-textures').addEventListener('change', e => { opts.textures = e.target.checked; resetLod(); });
+if (!TM) $('o-textures').parentElement.style.display = 'none';
 $('o-labels').addEventListener('change', e => { opts.labels = e.target.checked; draw(); });
 $('w-reset').addEventListener('click', () => { resetCam(); draw(); });
 $('w-legend').innerHTML = LEGEND.map(([n, c]) => `<span><i style="background:${GROUND[c]}"></i>${n}</span>`).join('');
@@ -1740,7 +1919,10 @@ function clear() {
 }
 
 if (!initGL()) $('w-empty').textContent = 'This browser has no WebGL2, which the 3D view needs.';
-else loadHouseModels().catch(e => console.warn('house models:', e));
+else {
+  loadHouseModels().catch(e => console.warn('house models:', e));
+  loadTileModels().catch(e => console.warn('tile models:', e));
+}
 $('w-meta').textContent = 'No map yet';
 
 /* Hooks for tests and embedding. */

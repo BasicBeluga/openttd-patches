@@ -90,6 +90,7 @@ A snapshot of the whole map, retained so a viewer that connects later gets it. J
 - `size_x`, `size_y`, `date`, `year`, `tick`, `landscape` (0 temperate, 1 arctic, 2 tropic, 3 toyland), `snow_line` (arctic only, else `-1`).
 - `data`: four planes of `size_x × size_y` bytes each, in tile index order (x fastest): `height` (tile corner height level, capped at 255), `class`, `detail` and `extra`. Deflated with zlib (`encoding` `deflate+base64`; browsers inflate it with `DecompressionStream('deflate')`), or plain `base64` in a build without zlib. A 256×256 map is about 70 kB, a 4096×4096 one about 18 MB.
 - `towns` (name, position, population), `industries` (name, type, position, size), `industry_types` (type id → name), `companies` (name, colour index) and `bridges` (both ends, deck height level, transport type 0 rail / 1 road / 2 water, owner).
+- `industry_gfx` and `station_gfx`, both `true`: industry tiles carry their tile graphics in `extra`, and station tiles theirs in the high nibble of `detail`. Snapshots from before these were added lack them; there, those bits are 0.
 
 | `class` | Tile | `detail` | `extra` |
 |---|---|---|---|
@@ -98,13 +99,13 @@ A snapshot of the whole map, retained so a viewer that connects later gets it. J
 | 7 | trees | count (bits 0–2), ground (bits 4–6) | tree type |
 | 8–13 | sea, coast, river, canal, lock, ship depot | | owner |
 | 14 | house | residents per tile | house type (low byte) |
-| 15 | industry | industry type | |
+| 15 | industry | industry type | tile graphics: the original industry tile drawn (for a NewGRF tile, the original tile it substitutes), 255 for none |
 | 16 | rail | track bits (X, Y, upper, lower, left, right), bit 6 signals | owner |
 | 17 | rail depot | entrance direction | owner |
 | 18 | road | road bits (NW, SW, SE, NE), tram bits in the high nibble | owner |
 | 19 | level crossing | road axis (0 along x) | owner |
 | 20 | road depot | entrance direction | owner |
-| 21 | station | type: rail, airport, truck, bus, oil rig, dock, buoy, rail waypoint, road waypoint | owner |
+| 21 | station | type (bits 0–3): rail, airport, truck, bus, oil rig, dock, buoy, rail waypoint, road waypoint; tile graphics (bits 4–7; a NewGRF rail station or waypoint layout as the plain platform of its axis, airports 0) | owner |
 | 22, 23 | tunnel entrance, bridge head | transport type (bits 0–1), direction (bits 2–3) | owner |
 | 24 | object | object type (transmitter, lighthouse, statue, owned land, HQ, then NewGRF objects) | owner |
 
@@ -175,6 +176,48 @@ sampling up close and mipmaps further away. Seen from afar, the blocks at the co
 detail take each model's roof colour and height. Sprites that are not one convex building, such
 as parks, the stadium and some houses with two small buildings on a tile, fit less well (overlap
 0.4 to 0.6). `--preview` writes the atlas and each house's fit to a directory.
+
+### Textured land, trees, industries, stations, depots and objects from OpenGFX
+
+With `mqtt-test/tile_models.js` next to it, the 3D view draws the rest of the map from OpenGFX
+too, picking each tile's sprites as the game's drawing code does. "Textured land, trees and
+industries (OpenGFX)" in the side panel switches back to plain colours and blocks; without the
+file the option is hidden.
+
+- **Ground.** Grass (by density), rough land (in the game's five variants), rocks, farm fields
+  (by field type), snow or desert (by density) and water are textured with their flat ground
+  sprite, unprojected onto the tile and laid over the terrain whatever its slope, and lit by the
+  slope. Coasts use the tropical sand (the shore sprites are in OpenGFX's extra set).
+- **Rail and road.** Every combination of track pieces is composed as `DrawTrackBits` does (one
+  combined sprite for a single piece or two parallel ones, else the junction ground with each piece
+  over it); roads have grass verges, pavement for town roads, or snow above the snow line; level
+  crossings and bridge ends get theirs too. Tram track stays a line.
+- **Trees.** Each tree is its fully grown sprite on two crossed upright quads with its transparent
+  pixels kept; the tile's hash picks the layout of sprites and positions as `DrawTreeTileOverlay`
+  does.
+- **Industries.** Every original industry tile is a textured model fitted to its sprite, like a
+  house. Tiles whose sprite is mostly foliage (plantations, forests) stand upright as trees do.
+  A NewGRF industry tile shows the original tile it substitutes. Needs `industry_gfx` in the
+  snapshot; older ones keep blocks.
+- **Stations, depots and objects.** Rail stations, bay road stops, docks, buoys, train and road
+  depots, transmitters, lighthouses, statues, owned land and company headquarters are built from
+  the game's sprite layouts: the ground sprite, and each part fitted with a box in its bounding
+  box. Parts the game draws in the owner's colour take that company's colour. The snapshot does not
+  say how big a headquarters is, so all are drawn medium-sized. Stations need `station_gfx`;
+  airports, drive-through stops and waypoints (their sprites are in OpenGFX's extra set) keep
+  blocks.
+
+Seen from afar, the coarser levels of detail use each texture's and model's mean colour, so the
+map looks the same as you zoom out. `mqtt-test/models/tile_models.py` makes the file, from the same
+OpenGFX checkout as the houses (it uses `house_models.py` for the model fitting):
+
+```bash
+python3 mqtt-test/models/tile_models.py /tmp/opengfx --preview /tmp/tile-preview
+```
+
+The atlas is 2048×4096 (an 8-bit PNG and a mask marking transparent and company-coloured texels,
+about 680 kB together); the file is about 1.5 MB. Textures have 4 texels of border and the view
+uses at most three mipmap levels, so tiles do not bleed into their neighbours in the atlas.
 
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
