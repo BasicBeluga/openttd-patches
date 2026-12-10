@@ -11,7 +11,7 @@
   Live: connects to the broker over MQTT-over-WebSockets (mqtt-test/mosquitto.conf listens on 9001).
         Options can also be given in the URL: dashboard.html?url=ws://host:9001&prefix=openttd&connect=1#world
   Replay: load an mqtt.log written by run.sh ('mosquitto_sub -v' format).
-  Charts are plain SVG and the 3D view plain WebGL2; the MQTT client (mqtt.js, MIT) is loaded from a CDN only when connecting.
+  Charts are plain SVG; the MQTT client (mqtt.js, MIT) is loaded from a CDN only when connecting.
 -->
 <style>
 .viz-root {
@@ -129,6 +129,26 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 .dbar i.pos { background: var(--series-1); } .dbar i.neg { background: var(--series-8); }
 .dbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
 .bv { font-variant-numeric: tabular-nums; }
+/* Geographic map: the highlighted line's vehicles run along it as pulses; the road's glow breathes. */
+@keyframes geo-run { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes geo-breathe { from { opacity: 0.25; } to { opacity: 0.7; } }
+@keyframes geo-dwell { from { r: 5px; opacity: 0.9; } to { r: 14px; opacity: 0; } }
+.geo-dwell { animation: geo-dwell 1.2s ease-out infinite; }
+.geo-run { animation: geo-run linear infinite; }
+.geo-breathe { animation: geo-breathe 1.6s ease-in-out infinite alternate; }
+@media (prefers-reduced-motion: reduce) { .geo-run, .geo-breathe, .geo-dwell { animation: none; } }
+.linebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 4px 0 10px; }
+.linebar .seg, #rt-company { flex-wrap: wrap; max-width: 100%; }
+.linebar .seg button, #rt-company button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.stepper { display: inline-flex; align-items: center; gap: 4px; }
+.stepper select { font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); max-width: min(420px, 60vw); }
+.stepper button { padding: 4px 10px; }
+.lineinfo { font-size: 12px; color: var(--text-secondary); }
+.legend button.lg { all: unset; cursor: pointer; display: inline-block; border-radius: 4px; padding: 1px 4px; }
+.legend button.lg:hover { background: color-mix(in srgb, var(--series-1) 8%, transparent); }
+.legend button.lg:focus-visible { outline: 2px solid var(--series-1); }
+.legend button.lg[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; background: color-mix(in srgb, var(--series-1) 14%, transparent); }
+.legend button.lg.dim { opacity: 0.45; }
 #theme { font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
 
 /* OpenTTD's own TrueType fonts by Zephyris (github.com/OpenTTD/OpenTTD-TTF, GPL-2.0), as shipped in
@@ -433,7 +453,7 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
   </section>
 
   <section class="view grid" data-view="routes" aria-label="Routes" hidden>
-    <div class="card wide"><h2>Routes</h2><p class="sub">Each shared order list is a route. Profit is the sum over its vehicles; lifetime profit and load are JGRPP figures (load: average occupancy on departure, from order occupancy). Select a route to inspect it.</p><div id="routes" class="tablewrap"></div></div>
+    <div class="card wide"><div class="rdhead"><div><h2>Routes</h2><p class="sub">Each shared order list is a route. Profit is the sum over its vehicles; lifetime profit and load are JGRPP figures (load: average occupancy on departure, from order occupancy). Select a route to inspect it and highlight it on the network map.</p></div><div class="seg" id="rt-company" role="group" aria-label="Company"></div></div><div id="routes" class="tablewrap"></div></div>
     <div class="card wide" id="route-detail" hidden>
       <div class="rdhead"><div><h2 id="rd-title"></h2><p class="sub" id="rd-sub"></p></div><div class="ctl"><button id="rd-map" title="Draw this route on the 3D map and fly there">Show on 3D map</button><div class="seg" id="rd-window" role="group" aria-label="Time window"></div></div></div>
       <h3>String diagram</h3><p class="sub">Time runs left to right; each line is one vehicle moving between stops (flat = dwelling at a stop). Hover a line for details.</p>
@@ -455,6 +475,7 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
       <div id="cn-nets" class="tablewrap scrollbox"></div>
       <div id="cn-detail">
         <div class="rdhead"><div><h3 id="cn-title"></h3><p class="sub" id="cn-dsub"></p></div><div class="seg" id="cn-view" role="group" aria-label="View"></div></div>
+        <div class="linebar" id="cn-lines"></div>
         <div class="legend" id="cn-legend"></div>
         <div id="cn-main"></div>
         <div class="split">
@@ -494,6 +515,7 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
         <div id="w-meta"></div>
         <label>Height <input id="hscale" type="range" min="0.5" max="6" step="0.25" value="2" aria-label="Height exaggeration"></label>
         <label><input id="o-build" type="checkbox" checked> Buildings and industries</label>
+        <label><input id="o-models" type="checkbox" checked> Detailed houses (OpenGFX)</label>
         <label><input id="o-trees" type="checkbox" checked> Trees</label>
         <label><input id="o-labels" type="checkbox" checked> Town names</label>
         <label><input id="o-owner" type="checkbox"> Colour by owner</label>
@@ -508,6 +530,8 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
   <div class="tooltip" id="tip" role="tooltip"></div>
 </div>
 
+<!-- Optional: 3D house models made from the OpenGFX sprites by models/house_models.py. Without it, houses are plain blocks. -->
+<script src="house_models.js"></script>
 <script>
 /* ---------- 3D world view: map/tiles drawn with plain WebGL2 ---------- */
 const World = (() => {
@@ -536,6 +560,7 @@ const LEGEND = [['Grass', C.GRASS], ['Rough land', C.ROUGH], ['Rocks', C.ROCKS],
 /* OpenTTD company colours, approximately. */
 const COMPANY = ['#203c8c', '#6aa86a', '#d6649a', '#e3c02c', '#c42d2a', '#4ea1dc', '#38963a', '#24653a',
   '#2c5cd2', '#d6c79a', '#946694', '#643a98', '#e07a28', '#7a5230', '#8a8a8a', '#e6e6e6'].map(hex);
+const FOUNDATION = hex('#9a8b72');
 const HOUSE = ['#b5553f', '#c9b48e', '#9c8f84', '#8c4a3a', '#d1c4ad', '#a86d4f', '#7f8890', '#c08a5a'].map(hex);
 const INDUSTRY = ['#6d5c8f', '#8f5c5c', '#5c7d8f', '#8f7c4f', '#4f8f6a', '#8f4f80', '#5f5f5f', '#a06a2c', '#4a6aa0', '#7a8f3c'].map(hex);
 const TRANSPORT = ['Rail', 'Road', 'Water'];
@@ -545,7 +570,29 @@ const OBJECT = ['Transmitter', 'Lighthouse', 'Statue', 'Owned land', 'Company HQ
 /* ---------- state ---------- */
 let world = null; // decoded map
 let hScale = 2;
-const opts = { build: true, trees: true, labels: true, owner: false };
+const opts = { build: true, trees: true, labels: true, owner: false, models: true };
+
+/* ---------- house models ---------- */
+/*
+ * house_models.js (window.HOUSE_MODELS) has a textured model for each original house type and colour variant,
+ * made from its OpenGFX sprite: a box with a flat, gabled or hipped roof fitted to the sprite's outline, with
+ * the sprite unprojected onto its faces, and the house's ground sprite unprojected onto the tile.
+ * Coordinates are the game's: x and y across the tile (16 to a tile), z up.
+ */
+const HM = window.HOUSE_MODELS || null;
+/* Game height units to tiles. A unit of height is drawn 1 pixel tall, a unit across about 2.45, so this
+   keeps the proportions the sprites were drawn with. */
+const HM_Z = 1 / (16 * Math.sqrt(6));
+const hmColour = HM ? HM.colours.map(c => (c ? hex(c) : null)) : [];
+let hmTex = null; // the atlas texture, once decoded
+/* Model index for the house on tile (x, y), or -1: the colour variant is picked as the game does (TileHash2Bit). */
+function houseModel(w, x, y, type) {
+  if (!hmTex || !opts.models) return -1;
+  const per = HM.houses[w.landscape] && HM.houses[w.landscape][type];
+  if (!per) return -1;
+  const X = x * 16, Y = y * 16;
+  return per[(((X >> 4) ^ (X >> 6) ^ (Y >> 4)) - (Y >> 6)) & 3];
+}
 
 /* ---------- decoding ---------- */
 /* Base64 to bytes, in slices so a big map never builds one huge intermediate string. (Not via fetch of a
@@ -624,7 +671,7 @@ function rand(i, k) { let h = (i * 374761393 + k * 668265263) | 0; h = Math.imul
 /* Full-detail meshes for tiles x0..x1-1, y0..y1-1. */
 function buildMeshes(w, x0, y0, x1, y1) {
   const SX = w.size_x, SY = w.size_y, H = w.height, S = hScale * 0.5;
-  const terrain = new Buf(), decal = new Buf(), solid = new Buf();
+  const terrain = new Buf(), decal = new Buf(), solid = new Buf(), tex = new Buf();
   const hAt = (x, y) => H[Math.min(y, SY - 1) * SX + Math.min(x, SX - 1)] * S;
   /* Height on a tile at local (u along x, v along y), on the two triangles the tile is drawn as. */
   const zOn = (x, y, u, v) => {
@@ -671,7 +718,14 @@ function buildMeshes(w, x0, y0, x1, y1) {
       }
       if (!opts.build && cls !== C.TREES) continue;
       const base = Math.max(n, wv, e, s);
-      if (cls === C.HOUSE) {
+      const mi = cls === C.HOUSE ? houseModel(w, x, y, ext) : -1;
+      if (mi >= 0) {
+        /* A house on a slope stands on a levelled foundation, as in the game. */
+        const lo = Math.min(n, wv, e, s);
+        if (base > lo + 1e-3) box(solid, y, x, y + 1, x + 1, lo, base, FOUNDATION);
+        const M = HM.models[mi], z0 = base + 0.01;
+        for (let k = 0; k < M.length; k += 6) tex.push6(y + M[k + 1] / 16, z0 + M[k + 2] * HM_Z, x + M[k] / 16, M[k + 3], M[k + 4], M[k + 5]);
+      } else if (cls === C.HOUSE) {
         const ht = 0.3 + Math.sqrt(det) * 0.13;
         const col = HOUSE[ext % HOUSE.length];
         box(solid, y + .12, x + .12, y + .88, x + .88, base, base + ht, col, col.map(v => v * 0.75));
@@ -716,13 +770,13 @@ function buildMeshes(w, x0, y0, x1, y1) {
     if (along) box(solid, wx0 + .25, wz0 + .5, wx1 - .25, wz1 - .5, z - .12, z, col);
     else box(solid, wx0 + .5, wz0 + .25, wx1 - .5, wz1 - .25, z - .12, z, col);
   }
-  return { terrain, decal, solid };
+  return { terrain, decal, solid, tex };
 }
 
 /* ---------- WebGL ---------- */
 const canvas = $('w-view');
 const gl = canvas.getContext('webgl2', { antialias: true });
-let prog = null;
+let prog = null, tprog = null;
 function initGL() {
   if (!gl) return false;
   const vs = `#version 300 es
@@ -745,8 +799,46 @@ function initGL() {
   prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
   gl.linkProgram(prog);
+  /* Textured meshes (house models): the same fog and cross-fade, colour from the atlas times a light factor. */
+  const tvs = `#version 300 es
+    in vec3 p; in vec2 t; in float l; uniform mat4 m; uniform vec2 asz; out vec2 vt; out float vl; out float d;
+    void main() { gl_Position = m * vec4(p, 1.0); vt = t / asz; vl = l; d = gl_Position.w; }`;
+  const tfs = fs.replace('in vec3 vc;', 'in vec2 vt; in float vl; uniform sampler2D atlas;')
+    .replace('o = vec4(mix(vc,', 'vec3 vc = texture(atlas, vt).rgb * vl;\n      o = vec4(mix(vc,');
+  tprog = gl.createProgram();
+  gl.attachShader(tprog, sh(gl.VERTEX_SHADER, tvs)); gl.attachShader(tprog, sh(gl.FRAGMENT_SHADER, tfs));
+  gl.linkProgram(tprog);
+  if (!gl.getProgramParameter(tprog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(tprog));
   gl.enable(gl.DEPTH_TEST);
   return true;
+}
+/* Decode the house model atlas into a texture (from bytes, not a data: URL, which strict CSPs refuse), then rebuild. */
+async function loadHouseModels() {
+  if (!HM || !gl) return;
+  const bmp = await createImageBitmap(new Blob([base64Bytes(HM.atlas)], { type: 'image/png' }));
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  /* Crisp pixels up close, like the sprites; mipmaps so distant houses do not shimmer. */
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  hmTex = t;
+  resetLod();
+}
+function uploadTex(buf) {
+  if (!buf.n) return null;
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+  gl.bufferData(gl.ARRAY_BUFFER, buf.a.subarray(0, buf.n), gl.STATIC_DRAW);
+  const lp = gl.getAttribLocation(tprog, 'p'), lt = gl.getAttribLocation(tprog, 't'), ll = gl.getAttribLocation(tprog, 'l');
+  gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(lt); gl.vertexAttribPointer(lt, 2, gl.FLOAT, false, 24, 12);
+  gl.enableVertexAttribArray(ll); gl.vertexAttribPointer(ll, 1, gl.FLOAT, false, 24, 20);
+  gl.bindVertexArray(null);
+  return { vao, vb, count: buf.n / 6 };
 }
 function upload(buf) {
   if (!buf.n) return null;
@@ -773,7 +865,11 @@ const CH = 64, FULL_TILES = 512 * 512, COARSE_CELLS = 600000, LOD_PX = 9;
 let lod = null; // { L, nx, cellCol, cnt, supers: [{ geo, ranges }], detail: Map(key -> { level, terrain, decal, solid }) }
 function tileColour(w, i) {
   const cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
-  if (cls === C.HOUSE) return HOUSE[ext % HOUSE.length].map(v => v * 0.8 + 0.08);
+  if (cls === C.HOUSE) {
+    const mi = houseModel(w, i % w.size_x, (i / w.size_x) | 0, ext);
+    if (mi >= 0 && hmColour[mi]) return hmColour[mi];
+    return HOUSE[ext % HOUSE.length].map(v => v * 0.8 + 0.08);
+  }
   if (cls === C.INDUSTRY) return INDUSTRY[det % INDUSTRY.length];
   if (cls === C.ROAD || cls === C.CROSSING) return [0.42, 0.43, 0.44];
   if (cls === C.RAIL) return [0.35, 0.31, 0.27];
@@ -783,7 +879,11 @@ function tileColour(w, i) {
 /* Height of what stands on a tile, as drawn in full detail (0 for none). */
 function standHeight(w, i) {
   const cls = w.cls[i], det = w.detail[i];
-  if (cls === C.HOUSE) return 0.3 + Math.sqrt(det) * 0.13;
+  if (cls === C.HOUSE) {
+    const mi = houseModel(w, i % w.size_x, (i / w.size_x) | 0, w.extra[i]);
+    if (mi >= 0) return Math.max(0.05, HM.heights[mi] * HM_Z);
+    return 0.3 + Math.sqrt(det) * 0.13;
+  }
   if (cls === C.INDUSTRY) return 0.5 + (det * 37 % 7) * 0.12;
   if (cls === C.RAIL_DEPOT || cls === C.ROAD_DEPOT) return 0.55;
   return 0;
@@ -883,24 +983,24 @@ function buildCells(w, cx, cy, L) {
     }
   }
   chunkSkirts(w, terrain, cx, cy, L, (x, y) => { const k = (((y - y0) / L) | 0) * nC + (((x - x0) / L) | 0); return [cols[k * 3], cols[k * 3 + 1], cols[k * 3 + 2]]; });
-  return { terrain: upload(terrain), decal: null, solid: upload(solid) };
+  return { terrain: upload(terrain), decal: null, solid: upload(solid), tex: null };
 }
 function buildChunk(w, cx, cy, L) {
   if (L > 1) return buildCells(w, cx, cy, L);
   const m = buildMeshes(w, cx * CH, cy * CH, (cx + 1) * CH, (cy + 1) * CH);
   if (w.size_x * w.size_y > FULL_TILES) chunkSkirts(w, m.terrain, cx, cy, 1, (x, y) => tileColour(w, y * w.size_x + x));
-  return { terrain: upload(m.terrain), decal: upload(m.decal), solid: upload(m.solid) };
+  return { terrain: upload(m.terrain), decal: upload(m.decal), solid: upload(m.solid), tex: uploadTex(m.tex) };
 }
 /* Level changes cross-fade over FADE_MS: each chunk entry keeps what it replaced (another level's meshes, or
    'coarse' for the global mesh) until the fade ends; a chunk going back to the global mesh fades out in lod.dying. */
 let FADE_MS = 400;
-const freeSet = g => { if (g && g !== 'coarse') { free(g.terrain); free(g.decal); free(g.solid); } };
+const freeSet = g => { if (g && g !== 'coarse') { free(g.terrain); free(g.decal); free(g.solid); free(g.tex); } };
 function dropDetail(key) {
   const d = lod.detail.get(key);
   if (!d) return;
   lod.detail.delete(key);
   freeSet(d.prev);
-  if (lod.supers.length) { freeSet(lod.dying.get(key)); lod.dying.set(key, { terrain: d.terrain, decal: d.decal, solid: d.solid, start: performance.now() }); }
+  if (lod.supers.length) { freeSet(lod.dying.get(key)); lod.dying.set(key, { terrain: d.terrain, decal: d.decal, solid: d.solid, tex: d.tex, start: performance.now() }); }
   else freeSet(d);
 }
 /* Free every chunk mesh at once, without fading (new map, height or layer change). */
@@ -951,11 +1051,16 @@ function updateDetail(budgetMs = 12) {
     const g = buildChunk(world, c.cx, c.cy, c.level), old = lod.detail.get(c.key), dying = lod.dying.get(c.key);
     /* What this chunk showed until now fades out as the new level fades in. */
     let prev = lod.supers.length ? 'coarse' : null;
-    if (old) { freeSet(old.prev); prev = { terrain: old.terrain, decal: old.decal, solid: old.solid }; }
+    if (old) { freeSet(old.prev); prev = { terrain: old.terrain, decal: old.decal, solid: old.solid, tex: old.tex }; }
     else if (dying) { lod.dying.delete(c.key); prev = dying; }
     lod.detail.set(c.key, { ...g, level: c.level, prev, start: performance.now() });
   }
   return false;
+}
+/* Rebuild from scratch, global mesh included (its colours depend on the house models). */
+function resetLod() {
+  if (lod) { clearDetail(); for (const sp of lod.supers) free(sp.geo); lod = null; }
+  rebuild();
 }
 function rebuild() {
   if (!world || !gl) return;
@@ -1027,13 +1132,17 @@ function frame() {
   gl.viewport(0, 0, w, h);
   const sky = cssColour('--sky-bottom');
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(prog);
   const m = matrix();
-  gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'm'), false, m);
-  gl.uniform3fv(gl.getUniformLocation(prog, 'fog'), sky);
-  gl.uniform2f(gl.getUniformLocation(prog, 'fr'), cam.dist * 1.2, cam.dist * 3.5 + 200);
+  for (const P of tprog && hmTex ? [tprog, prog] : [prog]) {
+    gl.useProgram(P);
+    gl.uniformMatrix4fv(gl.getUniformLocation(P, 'm'), false, m);
+    gl.uniform3fv(gl.getUniformLocation(P, 'fog'), sky);
+    gl.uniform2f(gl.getUniformLocation(P, 'fr'), cam.dist * 1.2, cam.dist * 3.5 + 200);
+    if (P === tprog) { gl.uniform2f(gl.getUniformLocation(P, 'asz'), HM.atlas_w, HM.atlas_h); gl.uniform1i(gl.getUniformLocation(P, 'atlas'), 0); }
+  }
   const more = updateDetail();
-  const now = performance.now(), uMode = gl.getUniformLocation(prog, 'mode'), uFade = gl.getUniformLocation(prog, 'fade');
+  const now = performance.now();
+  let uMode = gl.getUniformLocation(prog, 'mode'), uFade = gl.getUniformLocation(prog, 'fade');
   const mode = (md, t) => { gl.uniform1i(uMode, md); gl.uniform1f(uFade, t); };
   const tOf = e => Math.min(1, (now - e.start) / FADE_MS);
   /* Finish fades that are done. */
@@ -1075,6 +1184,14 @@ function frame() {
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4);
   layer('decal');
   gl.disable(gl.POLYGON_OFFSET_FILL);
+  if (tprog && hmTex) {
+    gl.useProgram(tprog);
+    uMode = gl.getUniformLocation(tprog, 'mode'); uFade = gl.getUniformLocation(tprog, 'fade');
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hmTex);
+    layer('tex');
+    gl.useProgram(prog);
+    uMode = gl.getUniformLocation(prog, 'mode'); uFade = gl.getUniformLocation(prog, 'fade');
+  }
   mode(0, 0);
   if (fading) draw();
   lodBusy = more || fading;
@@ -1223,7 +1340,7 @@ function hover(e) {
   tip.style.top = Math.max(4, ly) + 'px';
 }
 window.addEventListener('keydown', e => {
-  if (!active || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, select, textarea')) return;
+  if (!active || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, select, textarea, button, a')) return;
   const step = 40, k = e.key.toLowerCase();
   if (k === 'arrowleft' || k === 'a') pan(step, 0); else if (k === 'arrowright' || k === 'd') pan(-step, 0);
   else if (k === 'arrowup' || k === 'w') pan(0, step); else if (k === 'arrowdown' || k === 's') pan(0, -step);
@@ -1240,6 +1357,8 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
 let rebuildTimer = 0;
 $('hscale').addEventListener('input', e => { hScale = +e.target.value; clearTimeout(rebuildTimer); rebuildTimer = setTimeout(rebuild, 60); });
 for (const [id, k] of [['o-build', 'build'], ['o-trees', 'trees'], ['o-owner', 'owner']]) $(id).addEventListener('change', e => { opts[k] = e.target.checked; rebuild(); });
+$('o-models').addEventListener('change', e => { opts.models = e.target.checked; resetLod(); });
+if (!HM) $('o-models').parentElement.style.display = 'none';
 $('o-labels').addEventListener('change', e => { opts.labels = e.target.checked; draw(); });
 $('w-reset').addEventListener('click', () => { resetCam(); draw(); });
 $('w-legend').innerHTML = LEGEND.map(([n, c]) => `<span><i style="background:${GROUND[c]}"></i>${n}</span>`).join('');
@@ -1418,6 +1537,7 @@ function clear() {
 }
 
 if (!initGL()) $('w-empty').textContent = 'This browser has no WebGL2, which the 3D view needs.';
+else loadHouseModels().catch(e => console.warn('house models:', e));
 $('w-meta').textContent = 'No map yet';
 
 /* Hooks for tests and embedding. */
@@ -1544,6 +1664,7 @@ function handle(topic, payload) {
       }
       if (j.tick > state.lastTick) state.lastTick = j.tick;
       state.anchor = { tick: j.tick, date: j.date };
+      noteTick(j.tick);
       break;
     case 'cargo/monthly': if (j) state.cargo = j; break;
     case 'vehicle/arrive': if (j) addVehicleEvent('a', j); break;
@@ -1587,10 +1708,12 @@ async function connect() {
 }
 
 /* ---------- replay ---------- */
+/* While replaying, only the last map snapshot is drawn. */
 let replaying = false, replayMap = null;
 function replay(text) {
   resetState();
   World.clear();
+  clock.samples = []; clock.rate = 0;
   replaying = true; replayMap = null;
   try {
     for (const line of text.split('\n')) {
@@ -1772,10 +1895,27 @@ function sharingKpi(last) {
 
 /* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
 const DAY_WINDOWS = [30, 90, 180];
-const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'subway', hoverSeg: null, hoverEdge: null };
+const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'subway', hoverSeg: null, hoverEdge: null, company: null, hl: null, geoZoom: true };
 
+/* Game ticks against wall time while live, so positions can move on between messages. A replay stays at its last tick. */
+const clock = { samples: [], rate: 0 };
+function noteTick(t) {
+  if (replaying) return;
+  const w = performance.now() / 1000;
+  clock.samples.push([w, t]);
+  while (clock.samples.length > 2 && w - clock.samples[0][0] > 10) clock.samples.shift();
+  const [w0, t0] = clock.samples[0];
+  clock.rate = w - w0 >= 1 && t > t0 ? (t - t0) / (w - w0) : clock.rate;
+}
+/* The game's tick now: the last one seen, run on at the measured rate for up to 3 s without news (a paused server stays put). */
+function nowTick() {
+  const s = clock.samples[clock.samples.length - 1];
+  if (!s || !clock.rate || s[1] < state.lastTick) return state.lastTick;
+  return s[1] + clock.rate * Math.min(3, performance.now() / 1000 - s[0]);
+}
 function addVehicleEvent(kind, j) {
   if (j.route < 0) return;
+  noteTick(j.tick);
   let list = state.vev.get(j.route);
   if (!list) { list = []; state.vev.set(j.route, list); }
   list.push({ kind, v: j.v, unit: j.unit, tick: j.tick, station: j.station, order: j.order, income: j.income || 0, load: j.load, late: j.late, tt: !!j.tt });
@@ -1850,8 +1990,11 @@ const fmtDays = t => t < 0 ? '–' : (t / tpd()).toFixed(1) + ' d';
 
 function routesTable() {
   const host = $('routes');
-  const rows = routeRows();
-  if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>, at each month start)…</div>'; return rows; }
+  companySeg($('rt-company'));
+  const all = routeRows();
+  if (!all.length) { host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>, at each month start)…</div>'; return all; }
+  const rows = all.filter(x => ui.company === null || x.r.company === ui.company);
+  if (!rows.length) { host.innerHTML = `<div class="empty">${esc(companyName(ui.company))} runs no routes.</div>`; return rows; }
   rows.sort((a, b) => ui.sortDir * ((typeof a[ui.sort] === 'string') ? a[ui.sort].localeCompare(b[ui.sort]) : a[ui.sort] - b[ui.sort]));
   if (ui.route === null || !rows.some(x => x.r.route === ui.route)) {
     const withEvents = rows.find(x => state.vev.has(x.r.route));
@@ -1874,7 +2017,7 @@ function routesTable() {
     renderRoutes();
   }));
   host.querySelectorAll('tbody tr').forEach(tr => {
-    const pick = () => { ui.route = +tr.dataset.r; ui.cnFollow = true; history.replaceState(null, '', `#routes/${ui.route}`); renderRoutes(); };
+    const pick = () => pickLine(+tr.dataset.r);
     tr.addEventListener('click', pick);
     tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
   });
@@ -2115,6 +2258,84 @@ function sharingLines() {
 }
 
 
+/* ---------- lines: company filter and the highlighted route ---------- */
+/* A line's name: first stop – last stop, or "first – second loop" for a road loop. */
+const lineLabel = (names, rail) => `${names[0]} – ${names.length === 2 || rail ? names[names.length - 1] : names[1] + ' loop'}`;
+const lineKind = (type, c) => type === 'train' ? 'Rail' : type === 'road' ? (c && c.label === 'PASS' ? 'Bus' : 'Road') : type === 'ship' ? 'Ship' : type === 'aircraft' ? 'Air' : 'Line';
+function hlRoute() { return ui.hl === null || !state.fleet ? null : state.fleet.routes.find(r => r.route === ui.hl) || null; }
+/* Highlight a route on the network map (null: none); it also becomes the route inspected above. */
+function pickLine(route) {
+  $('tip').style.display = 'none'; /* the map is redrawn under the pointer, so its mouseleave never comes */
+  ui.hl = route;
+  if (route !== null) { ui.route = route; ui.cnFollow = true; }
+  if (view === 'routes') history.replaceState(null, '', ui.route === null ? '#routes' : `#routes/${ui.route}`);
+  const r = hlRoute();
+  if (r && ui.company !== null && r.company !== ui.company) ui.company = r.company; /* follow the line to its company */
+  render();
+}
+function setCompany(co) {
+  ui.company = co;
+  const r = hlRoute();
+  if (r && co !== null && r.company !== co) ui.hl = null;
+  render();
+}
+/* All / one button per company running routes; shared by the routes table and the network map. */
+function companySeg(el) {
+  const ids = state.fleet ? [...new Set(state.fleet.routes.map(r => r.company))].sort((a, b) => a - b) : [];
+  if (ui.company !== null && !ids.includes(ui.company)) ui.company = null;
+  el.hidden = ids.length < 2;
+  el.innerHTML = el.hidden ? '' : `<button data-co="" aria-pressed="${ui.company === null}">All</button>` +
+    ids.map(id => `<button data-co="${id}" aria-pressed="${ui.company === id}"><i class="swatch" style="background:${colorVar(id)}"></i>${esc(companyName(id))}</button>`).join('');
+  el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => setCompany(b.dataset.co === '' ? null : +b.dataset.co)));
+}
+/* Routes the selected cargo's link graph covers (every stop a station in it): the lines the map can show. */
+function mapLines(c) {
+  if (!state.fleet) return [];
+  const graphOf = new Map(c.stations.map(s => [s.station, s.link_graph]));
+  const type = new Map(), count = new Map(), profit = new Map();
+  for (const v of state.fleet.vehicles) {
+    if (!type.has(v.route)) type.set(v.route, v.type);
+    count.set(v.route, (count.get(v.route) || 0) + 1);
+    profit.set(v.route, (profit.get(v.route) || 0) + v.profit_last_year);
+  }
+  return state.fleet.routes.filter(r => r.stops.length >= 2 && r.stops.every(s => graphOf.has(s.station))).map(r => ({
+    route: r.route, company: r.company, graph: graphOf.get(r.stops[0].station), stops: r.stops.length,
+    kind: lineKind(type.get(r.route), c), rail: type.get(r.route) === 'train',
+    label: lineLabel(r.stops.map(s => s.name), type.get(r.route) === 'train'),
+    vehicles: count.get(r.route) || 0, profit: profit.get(r.route) || 0,
+  })).sort((a, b) => a.company - b.company || b.rail - a.rail || a.graph - b.graph || a.label.localeCompare(b.label));
+}
+/* Company buttons and a stepper through that company's lines (or everyone's). */
+function lineBar(c) {
+  const host = $('cn-lines');
+  const lines = mapLines(c).filter(l => ui.company === null || l.company === ui.company);
+  const i = lines.findIndex(l => l.route === ui.hl), cur = i >= 0 ? lines[i] : null;
+  const who = ui.company === null ? 'every company\'s' : esc(companyName(ui.company)) + '\'s';
+  const opt = l => `<option value="${l.route}"${l.route === ui.hl ? ' selected' : ''}>${esc((ui.company === null ? companyName(l.company) + ': ' : '') + l.kind + ' · ' + l.label)}</option>`;
+  const dis = lines.length ? '' : ' disabled';
+  host.innerHTML = '<div class="seg" id="cn-company" role="group" aria-label="Company"></div>' +
+    `<span class="stepper"><button id="cn-prev" aria-label="Previous line" title="Previous line"${dis}>◀</button>` +
+    `<select id="cn-line" aria-label="Highlight a line"${dis}><option value="">${lines.length ? `Highlight a line… (${lines.length})` : 'No lines'}</option>${lines.map(opt).join('')}</select>` +
+    `<button id="cn-next" aria-label="Next line" title="Next line"${dis}>▶</button>${cur ? '<button id="cn-clear">Clear</button>' : ''}</span>` +
+    `<span class="lineinfo">${cur ? `Line ${i + 1} of ${lines.length} · ${cur.vehicles} vehicles · ${cur.stops} stops · profit last year <span class="${cur.profit < 0 ? 'neg' : ''}">${full(cur.profit)}</span>`
+      : lines.length ? `Step through ${who} lines with ◀ ▶, or click a line on the map; the map moves to each line's network.` : ''}</span>`;
+  companySeg($('cn-company'));
+  const step = d => pickLine(lines[cur ? (i + d + lines.length) % lines.length : (d > 0 ? 0 : lines.length - 1)].route);
+  if (!lines.length) return;
+  $('cn-prev').addEventListener('click', () => step(-1));
+  $('cn-next').addEventListener('click', () => step(1));
+  $('cn-line').addEventListener('change', ev => pickLine(ev.target.value === '' ? null : +ev.target.value));
+  if (cur) $('cn-clear').addEventListener('click', () => pickLine(null));
+}
+/* What the maps emphasise: the highlighted route if it is in network g, else the selected company's lines, else everything. */
+function mapFocus(g) {
+  const r = hlRoute();
+  const ids = new Set(g.stations.map(s => s.station));
+  if (r && r.stops.every(s => ids.has(s.station))) return { route: r, line: l => l.route === r.route, owner: () => false, active: true };
+  if (ui.company !== null) return { route: null, line: l => l.company === ui.company, owner: o => o === ui.company, active: true };
+  return { route: null, line: () => true, owner: () => true, active: false };
+}
+
 /* ---------- cargodist ---------- */
 /* Link saturation (monthly usage / capacity), as in the game's link graph overlay: low, busy, saturated. */
 const SAT = [[0.5, 'var(--good)', 'under 50% used'], [0.8, 'var(--warning)', '50–80%'], [Infinity, 'var(--critical)', 'over 80%']];
@@ -2198,7 +2419,9 @@ function cargoNetwork() {
   const cd = state.cargo;
   $('cn-cargo').innerHTML = cd.cargos.map(x => `<button data-c="${x.cargo}" aria-pressed="${x.cargo === c.cargo}">${esc(x.name)}</button>`).join('');
   $('cn-cargo').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.cargo = +b.dataset.c; cargoNetwork(); renderRoutes(); }));
-  const nets = networks(c);
+  const lineCos = new Map();
+  for (const l of mapLines(c)) { if (!lineCos.has(l.graph)) lineCos.set(l.graph, new Set()); lineCos.get(l.graph).add(l.company); }
+  const nets = networks(c).filter(n => ui.company === null || n.owners.includes(ui.company) || (lineCos.get(n.id) || new Set()).has(ui.company));
   if (ui.cnFollow) { const rg = routeGraph(c); if (rg !== null) ui.cnGraph = rg; }
   if (!nets.some(n => n.id === ui.cnGraph)) ui.cnGraph = nets.length ? nets[0].id : null;
   $('cn-sub').textContent = `${c.name}: ${c.distribution} distribution · ${nets.length} connected networks · ${c.stations.length} stations · ${cd.date || ''}. ` +
@@ -2214,8 +2437,10 @@ function cargoNetwork() {
     tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
   });
 
+  if (!nets.length) $('cn-nets').innerHTML = `<div class="empty">${esc(companyName(ui.company))} has no ${esc(c.name.toLowerCase())} network.</div>`;
   const g = nets.find(n => n.id === ui.cnGraph);
-  if (!g) { $('cn-detail').hidden = true; return; }
+  lineBar(c);
+  if (!g) { $('cn-title').textContent = ''; $('cn-dsub').textContent = ''; $('cn-view').innerHTML = ''; $('cn-legend').innerHTML = ''; $('cn-main').innerHTML = ''; $('cn-links').innerHTML = ''; $('cn-stations').innerHTML = ''; return; }
   $('cn-title').textContent = g.name;
   $('cn-dsub').textContent = `${g.stations.length} stations · ${g.links.length} links` + (ui.cnFollow && routeGraph(c) === g.id ? ' · the selected route\'s network' : '');
   $('cn-view').innerHTML = [['subway', 'Subway map'], ['matrix', 'Where cargo goes'], ['map', 'Geographic']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${ui.cnView === k}">${l}</button>`).join('');
@@ -2246,11 +2471,13 @@ function flowMatrix(c, g) {
   let max = 0;
   for (const row of od.values()) for (const v of row.values()) max = Math.max(max, v);
   const colTot = new Map();
-  let html = '<table class="mx"><thead><tr><th class="rh">From \\ to</th>' + sts.map(x => `<th title="${esc(x.name)}">${esc(x.name)}</th>`).join('') + '<th>Total</th></tr></thead><tbody>';
+  const F = mapFocus(g), onR = new Set(F.route ? F.route.stops.map(s => s.station) : []);
+  const mark = x => onR.has(x.station) ? ` style="color:var(--text-primary);font-weight:700;box-shadow:inset 0 -3px ${colorVar(F.route.company)}"` : '';
+  let html = '<table class="mx"><thead><tr><th class="rh">From \\ to</th>' + sts.map(x => `<th title="${esc(x.name)}"${mark(x)}>${esc(x.name)}</th>`).join('') + '<th>Total</th></tr></thead><tbody>';
   for (const o of sts) {
     const row = od.get(o.station) || new Map();
     let tot = 0;
-    html += `<tr><th class="rh">${esc(o.name)}</th>` + sts.map(d => {
+    html += `<tr><th class="rh"${mark(o)}>${esc(o.name)}</th>` + sts.map(d => {
       const v = row.get(d.station) || 0;
       tot += v; colTot.set(d.station, (colTot.get(d.station) || 0) + v);
       if (d.station === o.station && v < 0.5) return '<td style="color:var(--text-secondary)">–</td>';
@@ -2265,22 +2492,45 @@ function flowMatrix(c, g) {
 /* Geographic view of one network, rotated to match the game's isometric view (north at the top). */
 function geoMap(c, g) {
   const host = $('cn-main');
-  $('cn-legend').innerHTML = SAT.map(([, col, label]) => `<span><i class="lk" style="border-color:${col}"></i>${label}</span>`).join('') +
-    '<span>Line width: capacity · circle: cargo waiting, in the owner\'s colour · drawn as in the game\'s view</span>';
   const st = new Map(c.stations.map(x => [x.station, x]));
+  const F = mapFocus(g);
+  const rs = F.route ? F.route.stops : [];
+  const run = F.route ? routeRun(c, F.route) : null;
+  const track = F.route ? vehicleTrack(c, F.route) : null;
+  $('cn-legend').innerHTML = SAT.map(([, col, label]) => `<span><i class="lk" style="border-color:${col}"></i>${label}</span>`).join('') +
+    '<span>Line width: capacity · circle: cargo waiting, in the owner\'s colour · drawn as in the game\'s view</span>' +
+    (state.vev.size ? '<span>Small dots: vehicles where they are, on the link for their direction (a ring while loading at a stop); hover one for details, click it to highlight its line.</span>' : '') +
+    (run ? '<span>Glowing: the highlighted route, stops numbered in order, a lane each way; straight lines between stops, since the bridge does not send the track\'s course.</span>' +
+      (track ? `<span>Dots: its vehicles where they are${replaying || !clock.rate ? ` at the last event recorded (${esc(fmtDate(tickDate(state.lastTick)))})` : ', moving on between messages at the server\'s speed'}: ` +
+          'a ring at a stop while loading, a dot partway to the next stop by the time since it left over the usual time for that leg' +
+          (track.unseen ? `; ${track.unseen} not seen since recording began` : '') + '. Hover one for details.</span>'
+        : `<span>Pulses: its ${run.vehicles} vehicles, evenly spaced, not where they are: turn on <code>mqtt vehicle_events on</code> for real positions. ` +
+          `${run.days ? `A round trip every ${run.days.toFixed(0)} days (${run.secs.toFixed(1)} s here).` : ''}</span>`) +
+      `<span><button id="geo-zoom">${ui.geoZoom ? 'Show whole network' : 'Zoom to line'}</button></span>` : '');
+  if (run) $('geo-zoom').addEventListener('click', () => { ui.geoZoom = !ui.geoZoom; geoMap(c, g); });
   const shown = g.stations, shownIds = new Set(shown.map(x => x.station));
   const iso = x => ({ X: (x.y - x.x), Y: (x.x + x.y) / 2 });
   const P = new Map(shown.map(x => [x.station, iso(x)]));
-  const Xs = [...P.values()].map(p => p.X), Ys = [...P.values()].map(p => p.Y);
-  const x0 = Math.min(...Xs) - 2, x1 = Math.max(...Xs) + 2, y0 = Math.min(...Ys) - 1, y1 = Math.max(...Ys) + 1;
+  /* Frame the whole network, or the highlighted line with a margin (at least 16 by 8 tiles, so a short line is not blown up). */
+  const zoom = !!run && ui.geoZoom;
+  const frame = zoom ? rs.map(s => P.get(s.station)) : [...P.values()];
+  const Xs = frame.map(p => p.X), Ys = frame.map(p => p.Y);
+  let x0 = Math.min(...Xs) - 2, x1 = Math.max(...Xs) + 2, y0 = Math.min(...Ys) - 1, y1 = Math.max(...Ys) + 1;
+  if (zoom) {
+    const grow = (a, b, min) => { const d = Math.max(0, min - (b - a)) / 2; return [a - d, b + d]; };
+    [x0, x1] = grow(x0 - 3, x1 + 3, 16); [y0, y1] = grow(y0 - 2, y1 + 2, 8);
+  }
   const W = Math.max(260, boxW(host));
   const side = Math.min(160, W / 4);
-  const k = Math.min((W - 2 * side) / (x1 - x0), 260 / (y1 - y0));
+  const k = Math.min((W - 2 * side) / (x1 - x0), (zoom ? 340 : 260) / (y1 - y0));
   const H = Math.round((y1 - y0) * k + 40);
   const ox = (W - (x1 - x0) * k) / 2;
   const px = x => ox + (P.get(x.station).X - x0) * k, py = x => 20 + (P.get(x.station).Y - y0) * k;
   const maxCap = Math.max(1, ...g.links.map(l => l.capacity));
   const maxWait = Math.max(1, ...shown.map(x => x.waiting));
+  /* Links the highlighted route runs over, in order: each stop to the next, the last back to the first. */
+  const onRoute = new Set(rs.map((s, i) => `${s.station}>${rs[(i + 1) % rs.length].station}`));
+  const linkOn = l => F.route ? onRoute.has(`${l.from}>${l.to}`) : F.owner(st.get(l.from).owner) || F.owner(st.get(l.to).owner);
   let out = '';
   const hits = [];
   for (const l of g.links) {
@@ -2290,9 +2540,12 @@ function geoMap(c, g) {
     const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
     ax += nx * 5; ay += ny * 5; bx += nx * 5; by += ny * 5; /* each direction on its own side */
     const f = l.capacity ? l.usage / l.capacity : 0, sel = ui.hoverLink === l;
-    out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${satColor(f)}" stroke-width="${(2 + 6 * Math.sqrt(l.capacity / maxCap)) * (sel ? 1.5 : 1)}" stroke-linecap="round" opacity="${ui.hoverLink && !sel ? 0.4 : 0.9}"/>`;
+    out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${satColor(f)}" stroke-width="${(2 + 6 * Math.sqrt(l.capacity / maxCap)) * (sel ? 1.5 : 1)}" stroke-linecap="round" opacity="${(ui.hoverLink && !sel ? 0.4 : 0.9) * (F.active && (run || !linkOn(l)) ? 0.2 : 1)}"/>`;
     hits.push({ kind: 'l', l, ax, ay, bx, by });
   }
+  /* The highlighted route: its course through the stops in order, over a halo, in its company's colour. */
+  let course = null;
+  if (run) { course = glowRoad(rs.map(s => [px(st.get(s.station)), py(st.get(s.station))]), colorVar(F.route.company), run, W, H, zoom ? 6 : 4, !track); out += course.svg; }
   /* Labels: try right, left, above, below; skip one that would overlap (the tooltip still names it). */
   const boxes = [];
   const overlaps = b => boxes.some(o => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
@@ -2309,18 +2562,61 @@ function geoMap(c, g) {
       break;
     }
   }
+  const order = new Map();
+  rs.forEach((s, i) => order.set(s.station, (order.has(s.station) ? order.get(s.station) + ',' : '') + (i + 1)));
   for (const x of shown) {
     const r = 4 + 12 * Math.sqrt(x.waiting / maxWait);
-    out += `<circle cx="${px(x).toFixed(1)}" cy="${py(x).toFixed(1)}" r="${r.toFixed(1)}" fill="${colorVar(x.owner)}" fill-opacity="0.85" stroke="var(--surface-1)" stroke-width="1"/>`;
+    const dim = F.active && !(F.route ? order.has(x.station) : F.owner(x.owner));
+    out += `<circle cx="${px(x).toFixed(1)}" cy="${py(x).toFixed(1)}" r="${r.toFixed(1)}" fill="${colorVar(x.owner)}" fill-opacity="${dim ? 0.2 : 0.85}" stroke="var(--surface-1)" stroke-width="1"/>`;
     hits.push({ kind: 's', s: x, x: px(x), y: py(x), r });
   }
-  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Map of the network; the tables below list its links and stations">${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
+  /* Stop numbers along the highlighted route, so its order can be read off the map. */
+  for (const [sid, label] of order) {
+    const x = st.get(sid), w = 8 + 6 * label.length;
+    out += `<rect x="${(px(x) - w / 2).toFixed(1)}" y="${(py(x) - 8).toFixed(1)}" width="${w}" height="16" rx="8" fill="var(--text-primary)"/>` +
+      `<text x="${px(x).toFixed(1)}" y="${(py(x) + 4).toFixed(1)}" text-anchor="middle" style="fill:var(--surface-1);font-weight:700">${label}</text>`;
+  }
+  /* Vehicles of every route in this network, where they are: the highlighted route's on its road, the rest on the
+     link for their direction of travel (each direction is drawn on its own side), in their company's colour. */
+  const vitems = [];
+  if (track && course) for (const v of track.vehicles) vitems.push({ v, track, rs, route: F.route.route, company: F.route.company, main: true, at: t => vehicleAt(v, track, course.lanes, t) });
+  if (state.fleet) for (const r of state.fleet.routes) {
+    if ((F.route && r.route === F.route.route) || r.stops.length < 2 || !r.stops.every(s2 => shownIds.has(s2.station))) continue;
+    const tr = vehicleTrack(c, r);
+    if (!tr) continue;
+    const n = r.stops.length;
+    const leg = i => {
+      const a = st.get(r.stops[i].station), b = st.get(r.stops[(i + 1) % n].station);
+      let ax = px(a), ay = py(a), bx = px(b), by = py(b);
+      const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
+      return [[ax + nx * 5, ay + ny * 5], [bx + nx * 5, by + ny * 5]];
+    };
+    for (const v of tr.vehicles) vitems.push({ v, track: tr, rs: r.stops, route: r.route, company: r.company, at: t => {
+      if (v.kind === 'a') { const x = st.get(r.stops[v.i].station); return { x: px(x), y: py(x), deg: 0, at: true }; }
+      const lg = tr.legs[v.i], over = (t - v.tick) / lg.t, f = Math.max(0, Math.min(0.97, over));
+      return { ...polyAt(leg(v.i), f), at: false, f, over };
+    } });
+  }
+  const vuid = course ? course.uid : `gv${Math.floor(Math.random() * 1e9)}`;
+  /* Others go under the highlighted route's vehicles; with a focus, those outside it fade. */
+  vitems.sort((a, b) => !!a.main - !!b.main);
+  if (vitems.length) out += `<defs>${vehDefs(vuid, W, H)}</defs><g class="geo-veh">` +
+    vitems.map((it, i) => vehGlyph(vuid, colorVar(it.company), i, it.main || !F.active || F.line({ route: it.route, company: it.company }) && !F.route ? 1 : 0.3, it.main ? 1 : 0.6)).join('') + '</g>';
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" style="overflow:hidden" role="img" aria-label="Map of the network${zoom ? ', zoomed to the highlighted line' : ''}; the tables below list its links and stations">${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
   const svg = host.querySelector('svg');
+  if (vitems.length) startVehicles(svg.querySelector('.geo-veh'), vitems, hits);
+  svg.querySelector('.hit').addEventListener('click', ev => {
+    const rc = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    const v = hits.filter(h => h.kind === 'v').map(h => ({ h, d: Math.hypot(h.x - mx, h.y - my) })).sort((a, b) => a.d - b.d)[0];
+    if (v && v.d < 10) pickLine(v.h.route); /* clicking a vehicle highlights its line */
+  });
   svg.querySelector('.hit').addEventListener('mousemove', ev => {
     const rc = svg.getBoundingClientRect();
     const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
     let best = null;
     for (const h of hits) {
+      if (h.kind === 'v') { const d = Math.hypot(h.x - mx, h.y - my) - 8; if (d < 4 && (!best || d - 3 < best.d)) best = { d: d - 3, h }; continue; }
       let d;
       if (h.kind === 's') d = Math.max(0, Math.hypot(h.x - mx, h.y - my) - h.r) - 2;
       else {
@@ -2334,10 +2630,184 @@ function geoMap(c, g) {
     if (hl !== ui.hoverLink) { ui.hoverLink = hl; geoMap(c, g); }
     if (!best || best.d > 8) { $('tip').style.display = 'none'; return; }
     const row = (n, v) => `<div class="r"><span class="n">${n}</span><span class="v">${v}</span></div>`;
-    $('tip').innerHTML = best.h.kind === 's' ? stationTip(best.h.s, row) : `<div class="t">${esc(st.get(best.h.l.from).name)} → ${esc(st.get(best.h.l.to).name)}</div>` + linkRows(best.h.l, row);
+    $('tip').innerHTML = best.h.kind === 'v' ? vehicleTip(best.h, row) : best.h.kind === 's' ? stationTip(best.h.s, row) : `<div class="t">${esc(st.get(best.h.l.from).name)} → ${esc(st.get(best.h.l.to).name)}</div>` + linkRows(best.h.l, row);
     showTip(ev);
   });
   svg.querySelector('.hit').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; if (ui.hoverLink) { ui.hoverLink = null; geoMap(c, g); } });
+}
+/* Round trip of a route from cargodist's average link travel times, and how fast to animate it. */
+function routeRun(c, r) {
+  const stops = r.stops, n = stops.length;
+  let ticks = 0, known = 0;
+  stops.forEach((s, i) => {
+    const l = c.links.find(x => x.from === s.station && x.to === stops[(i + 1) % n].station);
+    if (l && l.travel_time > 0) { ticks += l.travel_time; known++; }
+  });
+  const days = known === n ? ticks / tpd() : 0;
+  const vehicles = state.fleet ? state.fleet.vehicles.filter(v => v.route === r.route).length : 0;
+  /* A game day is 0.15 s here, within 3 to 15 s a round trip, so faster lines visibly run faster. */
+  return { days, secs: days ? Math.max(3, Math.min(15, days * 0.15)) : 6, vehicles };
+}
+/* A closed course through the points, shifted d to one side of travel, so the way back runs in its own lane.
+   Per stop: where the incoming lane ends and the outgoing one starts (the same point except on a U-turn). */
+function laneOffset(pts, d) {
+  const n = pts.length, nrm = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]); return L ? [-(b[1] - a[1]) / L, (b[0] - a[0]) / L] : null; };
+  return pts.map((p, i) => {
+    const n1 = nrm(pts[(i - 1 + n) % n], p), n2 = nrm(p, pts[(i + 1) % n]);
+    if (!n1 || !n2) { const m = n1 || n2 || [0, 0], q = [p[0] + m[0] * d, p[1] + m[1] * d]; return { in: q, out: q }; }
+    const mx = n1[0] + n2[0], my = n1[1] + n2[1], dot = mx * n1[0] + my * n1[1];
+    /* Turning back (or nearly): end the incoming lane and start the outgoing one, a U-turn across the stop. */
+    if (dot < 0.3) return { in: [p[0] + n1[0] * d, p[1] + n1[1] * d], out: [p[0] + n2[0] * d, p[1] + n2[1] * d] };
+    const q = [p[0] + mx * d / dot, p[1] + my * d / dot];
+    return { in: q, out: q };
+  });
+}
+/*
+ * The highlighted route as a glowing road: a blurred halo that breathes, a casing, then the course coloured
+ * with a gradient that runs from the company's colour to a light tint and back over one round trip, and
+ * one pulse per vehicle moving along it in the direction of travel. Animations take a negative delay from
+ * the clock, so redrawing the map (hover, live data) does not restart them.
+ */
+function glowRoad(stopPts, col, run, W, H, lane, evenPulses) {
+  const lanes = laneOffset(stopPts, lane);
+  const pts = lanes.flatMap(x => x.in === x.out ? [x.in] : [x.in, x.out]), n = pts.length;
+  const loop = pts.concat([pts[0]]);
+  const d = 'M' + loop.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('L');
+  const seg = [];
+  let total = 0;
+  for (let i = 0; i < n; i++) { const L = Math.hypot(loop[i + 1][0] - loop[i][0], loop[i + 1][1] - loop[i][1]); seg.push(L); total += L; }
+  const tint = t => { const w = Math.round(100 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t)) * 0.75); return `color-mix(in oklab, ${col} ${100 - w}%, #fff)`; };
+  const now = performance.now() / 1000;
+  const delay = per => `animation-duration:${per}s;animation-delay:-${(now % per).toFixed(2)}s`;
+  const uid = `gr${Math.floor(Math.random() * 1e9)}`;
+  let defs = `<filter id="${uid}-blur" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feGaussianBlur stdDeviation="6"/></filter>` +
+    `<filter id="${uid}-soft" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feGaussianBlur stdDeviation="2.5"/></filter>`;
+  let road = '';
+  let at = 0;
+  for (let i = 0; i < n; i++) {
+    const [a, b] = [loop[i], loop[i + 1]];
+    if (!seg[i]) continue;
+    const t0 = total ? at / total : 0, t1 = total ? (at + seg[i]) / total : 1;
+    at += seg[i];
+    defs += `<linearGradient id="${uid}-${i}" gradientUnits="userSpaceOnUse" x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}">` +
+      `<stop offset="0" style="stop-color:${tint(t0)}"/><stop offset="1" style="stop-color:${tint(t1)}"/></linearGradient>`;
+    road += `<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="url(#${uid}-${i})" stroke-width="${(lane * 1.4).toFixed(1)}" stroke-linecap="round"/>`;
+  }
+  /* One pulse per vehicle (at most 12), evenly spaced along the course: dashes on a path of length 100. */
+  const count = Math.max(1, Math.min(12, run.vehicles || 1)), gap = 100 / count, dash = Math.min(4, gap / 3);
+  const pulse = (w, extra) => `<path d="${d}" pathLength="100" fill="none" stroke-linecap="round" stroke-width="${w}" stroke-dasharray="${dash.toFixed(2)} ${(gap - dash).toFixed(2)}" class="geo-run" style="${delay(run.secs)}" ${extra}/>`;
+  const svg = `<defs>${defs}</defs>` +
+    `<path d="${d}" fill="none" stroke="${col}" stroke-width="16" stroke-linejoin="round" stroke-linecap="round" filter="url(#${uid}-blur)" class="geo-breathe" style="${delay(3.2)}"/>` +
+    `<path d="${d}" fill="none" stroke="var(--text-primary)" stroke-opacity="0.5" stroke-width="${(lane * 1.4 + 3).toFixed(1)}" stroke-linejoin="round" stroke-linecap="round"/>` +
+    road +
+    (evenPulses ? pulse(lane * 2.4, `stroke="${col}" filter="url(#${uid}-soft)"`) + pulse(lane * 0.8, 'stroke="#fff"') : '');
+  return { svg, lanes, uid };
+}
+
+/*
+ * Where each vehicle of a route is, from its vehicle events: since its last arrival it is at that stop; since
+ * its last departure it is partway along the leg to the next stop, by the time since it left over the leg's
+ * usual time (the median of the last trips seen on that leg, else cargodist's average travel time, else the
+ * timetable), held short of the stop when overdue. Null without events for the route.
+ */
+function vehicleTrack(c, r) {
+  const ev = state.vev.get(r.route) || [];
+  if (!ev.length) return null;
+  const stops = r.stops, n = stops.length;
+  const idx = e => { let i = stops.findIndex(s => s.order === e.order && s.station === e.station); if (i < 0) i = stops.findIndex(s => s.station === e.station); return i; };
+  const inFleet = new Map((state.fleet ? state.fleet.vehicles : []).filter(v => v.route === r.route).map(v => [v.v, v]));
+  const last = new Map(), dep = new Map(), seen = stops.map(() => []);
+  for (const e of ev) {
+    const i = idx(e);
+    if (i < 0) continue;
+    if (e.kind === 'a') { const d = dep.get(e.v); if (d && (d.i + 1) % n === i && e.tick > d.tick) seen[d.i].push(e.tick - d.tick); }
+    else dep.set(e.v, { i, tick: e.tick });
+    last.set(e.v, { e, i });
+  }
+  const legs = stops.map((s, i) => {
+    const o = seen[i].slice(-9).sort((a, b) => a - b);
+    if (o.length) return { t: o[o.length >> 1], src: `usual time, ${o.length} trip${o.length > 1 ? 's' : ''} seen` };
+    const l = c.links.find(x => x.from === s.station && x.to === stops[(i + 1) % n].station);
+    if (l && l.travel_time > 0) return { t: l.travel_time, src: 'cargodist average' };
+    const tt = stops[(i + 1) % n].travel;
+    if (tt > 0) return { t: tt, src: 'timetable' };
+    return { t: 10 * tpd(), src: 'a guess: 10 days' };
+  });
+  const vehicles = [...last.entries()].filter(([v]) => !inFleet.size || inFleet.has(v)).map(([v, x]) => ({
+    v, name: inFleet.has(v) ? inFleet.get(v).name : `#${x.e.unit}`, i: x.i, kind: x.e.kind, tick: x.e.tick, load: x.e.load, late: x.e.late, tt: x.e.tt,
+  }));
+  return { vehicles, legs, stops, unseen: Math.max(0, inFleet.size - vehicles.length) };
+}
+/* Position of a tracked vehicle on the drawn course at game tick t. */
+function vehicleAt(v, track, lanes, t) {
+  const n = lanes.length;
+  if (v.kind === 'a') return { x: lanes[v.i].in[0], y: lanes[v.i].in[1], at: true, f: 0, deg: 0 };
+  const leg = track.legs[v.i], f = Math.max(0, Math.min(0.97, (t - v.tick) / leg.t));
+  const a = lanes[v.i].out, b = lanes[(v.i + 1) % n].in;
+  const deg = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+  return { x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, at: false, f, over: (t - v.tick) / leg.t, deg };
+}
+/* Filters and the tail gradient a map's vehicles use, under ids starting uid. */
+const vehDefs = (uid, W, H) =>
+  `<filter id="${uid}-vsoft" filterUnits="userSpaceOnUse" x="-${W}" y="-${H}" width="${3 * W}" height="${3 * H}"><feGaussianBlur stdDeviation="2.5"/></filter>` +
+  `<linearGradient id="${uid}-vtail" gradientUnits="userSpaceOnUse" x1="-30" y1="0" x2="0" y2="0"><stop offset="0" style="stop-color:#fff;stop-opacity:0"/><stop offset="1" style="stop-color:#fff;stop-opacity:0.95"/></linearGradient>`;
+/* One vehicle: a ring that pulses while it loads at a stop, else a glowing dot with a tail; placed by startVehicles. */
+const vehGlyph = (uid, col, i, op = 1, size = 1) =>
+  `<g${op < 1 ? ` opacity="${op}"` : ''}><circle class="geo-dwell" r="${6 * size}" fill="none" stroke="${col}" stroke-width="3" style="animation-delay:-${(i * 0.37 % 1.2).toFixed(2)}s"/>` +
+  `<line x1="${-30 * size}" y1="0" x2="0" y2="0" stroke="url(#${uid}-vtail)" stroke-width="${7 * size}" stroke-linecap="round"/>` +
+  `<circle r="${12 * size}" fill="${col}" opacity="0.5" filter="url(#${uid}-vsoft)"/>` +
+  `<circle r="${6 * size}" fill="#fff" stroke="${col}" stroke-width="2.5"/></g>`;
+/* Point and heading at fraction f along a polyline. */
+function polyAt(pts, f) {
+  const lens = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
+  let d = f * lens.reduce((a, b) => a + b, 0), i = 0;
+  while (i < lens.length - 1 && d > lens[i]) d -= lens[i++];
+  const a = pts[i], b = pts[i + 1] || a, u = lens[i] ? Math.min(1, d / lens[i]) : 0;
+  return { x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, deg: Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI };
+}
+/*
+ * Move the vehicle dots every frame while this map is on screen; each redraw of the map starts a new loop.
+ * items: per glyph in group, { v, track, rs, at: tick => position or null }.
+ */
+let vehLoop = 0;
+function startVehicles(group, items, hits) {
+  const id = ++vehLoop;
+  const els = [...group.children];
+  const vh = items.map(it => { const h = { kind: 'v', v: it.v, track: it.track, rs: it.rs, route: it.route, x: -1e9, y: -1e9 }; hits.push(h); return h; });
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let lastDraw = 0;
+  const frame = now => {
+    if (id !== vehLoop || !group.isConnected) return;
+    if (!reduce || now - lastDraw > 1000) {
+      lastDraw = now;
+      const t = nowTick();
+      items.forEach((it, i) => {
+        const p = it.at(t);
+        if (!p) { els[i].style.display = 'none'; vh[i].x = vh[i].y = -1e9; return; }
+        vh[i].x = p.x; vh[i].y = p.y; vh[i].p = p; vh[i].t = t;
+        els[i].style.display = '';
+        els[i].setAttribute('transform', `translate(${p.x.toFixed(1)},${p.y.toFixed(1)}) rotate(${p.deg.toFixed(1)})`);
+        els[i].children[0].style.display = p.at ? '' : 'none';
+        els[i].children[1].style.display = p.at ? 'none' : '';
+      });
+    }
+    requestAnimationFrame(frame);
+  };
+  frame(performance.now());
+}
+function vehicleTip(h, row) {
+  const { v, track, rs, p, t } = h, n = rs.length, days = x => `${(x / tpd()).toFixed(1)} d`;
+  const here = rs[v.i].name, next = rs[(v.i + 1) % n].name;
+  let html = `<div class="t">${esc(v.name)}</div>`;
+  if (p.at) html += row('At', esc(here)) + row('Since', `${days(t - v.tick)} ago`);
+  else {
+    const leg = track.legs[v.i];
+    html += row('Between', `${esc(here)} → ${esc(next)}`) + row('Left', `${days(t - v.tick)} ago`) +
+      row('Leg takes', `${days(leg.t)} (${esc(leg.src)})`) + (p.over > 1 ? row('Overdue by', days(t - v.tick - leg.t)) : row('Along the leg', `${Math.round(100 * p.f)}%`));
+    if (v.load !== undefined && v.load >= 0) html += row('Load on leaving', v.load + '%');
+  }
+  if (v.tt) html += row('Timetable', fmtLate(v.late / tpd()));
+  return html;
 }
 /* ---------- subway map ---------- */
 let downloadsApi = null;
@@ -2473,7 +2943,10 @@ function roundedD(pts, r) {
 
 function subwayMap(c, g) {
   const host = $('cn-main');
+  if (!state.fleet) { $('cn-legend').innerHTML = ''; host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>) to know the routes.</div>'; return; }
   const L = subwayLayout(c, g);
+  const F = mapFocus(g);
+  const on = l => F.line(l), onAt = n => [...L.linesAt.get(n)].some(on);
   if (!L.lines.length) { $('cn-legend').innerHTML = ''; host.innerHTML = '<div class="empty">No routes run entirely within this network.</div>'; return; }
   const U = 84, WR = 6, WB = 3.5, GAP = 2;
   const width = l => l.rail ? WR : WB;
@@ -2486,6 +2959,8 @@ function subwayMap(c, g) {
   const P = p => [ox + (p[0] - minX) * U, padY + (p[1] - minY) * U];
   let out = '';
   const segs = []; /* for label placement and hovering */
+  const top = []; /* the highlighted line, drawn last over a halo */
+  const lanePts = new Map(); /* per link and line, the course drawn for that line */
   /* Lines: per link, side by side when several share it, bus feeders under rail. */
   const drawn = [...L.edges].sort((a, b) => Math.min(...a.lines.map(l => l.rail ? 0 : 1)) - Math.min(...b.lines.map(l => l.rail ? 0 : 1))).reverse();
   for (const e of drawn) {
@@ -2497,10 +2972,17 @@ function subwayMap(c, g) {
     for (const l of ls) {
       const off = at + width(l) / 2;
       at += width(l) + GAP;
-      out += `<path d="${roundedD(offsetPath(pts, off), 26)}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${ui.hoverEdge && !sel ? 0.35 : 1}"/>`;
+      const opts = offsetPath(pts, off);
+      lanePts.set(`${e.a}-${e.b}|${l.route}`, { pts: opts, a: e.a });
+      const d = roundedD(opts, 26);
+      if (F.route && on(l)) { top.push([d, l]); continue; }
+      const op = (F.active && !on(l) ? 0.15 : 1) * (ui.hoverEdge && !sel ? 0.35 : 1);
+      out += `<path d="${d}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${op}"/>`;
     }
     for (let i = 0; i + 1 < pts.length; i++) segs.push({ e, a: pts[i], b: pts[i + 1] });
   }
+  for (const [d, l] of top) out += `<path d="${d}" fill="none" stroke="var(--surface-1)" stroke-width="${width(l) + 8}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  for (const [d, l] of top) out += `<path d="${d}" fill="none" stroke="${l.colour}" stroke-width="${width(l) * 1.5}" stroke-linecap="round" stroke-linejoin="round"/>`;
   /* Stations: an interchange (two or more lines) is one white disc ringed in ink; a stop is a small tick-ring in its line's colour. */
   const boxes = [];
   const stationR = new Map();
@@ -2511,9 +2993,10 @@ function subwayMap(c, g) {
     const maxW = Math.max(...L.edges.filter(e => e.a === n || e.b === n).map(e => e.lines.reduce((a, l) => a + width(l), 0) + GAP * (e.lines.length - 1)));
     const r = inter ? Math.max(8, maxW / 2 + 4) : Math.max(5, maxW / 2 + 2);
     stationR.set(n, r);
+    const dim = F.active && !onAt(n) ? ' opacity="0.3"' : '';
     out += inter
-      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="3"/>`
-      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="${ls[0].colour}" stroke-width="3"/>`;
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="3"${dim}/>`
+      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="${ls[0].colour}" stroke-width="3"${dim}/>`;
     boxes.push({ x0: x - r, x1: x + r, y0: y - r, y1: y + r });
   }
   /* Labels: of eight spots round the station, the first that crosses no line or other label. */
@@ -2538,18 +3021,47 @@ function subwayMap(c, g) {
       if (!bad) break;
     }
     boxes.push(best.b);
-    out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}">${esc(s.name)}</text>`;
+    out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}"${F.active && !onAt(n) ? ' opacity="0.35"' : ''}>${esc(s.name)}</text>`;
   }
+  /* Vehicles of every line, where they are (from vehicle events), on their line's own course. */
+  const vitems = [];
+  for (const l of L.lines) {
+    const r = state.fleet.routes.find(x => x.route === l.route), track = r && vehicleTrack(c, r);
+    if (!track) continue;
+    const n = l.stops.length;
+    const leg = i => {
+      const a = l.stops[i], b = l.stops[(i + 1) % n], rec = lanePts.get(`${Math.min(a, b)}-${Math.max(a, b)}|${l.route}`);
+      if (rec) return a === rec.a ? rec.pts : [...rec.pts].reverse();
+      /* No direct link (a rail line's way back to its first stop): retrace the line's stops. */
+      if (i !== n - 1) return null;
+      const back = [];
+      for (let j = n - 2; j >= 0; j--) { const p = leg(j); if (!p) return null; back.push(...[...p].reverse()); }
+      return back;
+    };
+    for (const v of track.vehicles) vitems.push({ v, track, rs: r.stops, route: l.route, l, at: t => {
+      if (v.kind === 'a') { const [x, y] = P(L.pos.get(l.stops[v.i])); return { x, y, deg: 0, at: true }; }
+      const pts = leg(v.i);
+      if (!pts) return null;
+      const lg = track.legs[v.i], over = (t - v.tick) / lg.t, f = Math.max(0, Math.min(0.97, over));
+      return { ...polyAt(pts, f), at: false, f, over };
+    } });
+  }
+  const vuid = `sw${Math.floor(Math.random() * 1e9)}`;
+  if (vitems.length) out += `<defs>${vehDefs(vuid, W, H)}</defs><g class="geo-veh">` +
+    vitems.map((it, i) => vehGlyph(vuid, it.l.colour, i, F.active && !on(it.l) ? 0.25 : 1, it.l.rail ? 0.85 : 0.65)).join('') + '</g>';
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Subway-style map of the network: ${L.lines.length} lines, ${L.nodes.length} stations; the tables below list its links and stations">` +
     `<rect width="${W}" height="${H}" fill="var(--surface-1)"/>${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
 
   const owner = l => companyName(l.company);
-  const lineName = l => `${l.names[0]} – ${l.names.length === 2 || l.rail ? l.names[l.names.length - 1] : l.names[1] + ' loop'}`;
-  $('cn-legend').innerHTML = L.lines.map(l => `<span><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${l.rail ? 'Rail' : 'Bus'}: ${esc(lineName(l))} <span style="color:var(--text-secondary)">(${esc(owner(l))})</span></span>`).join('') +
+  $('cn-legend').innerHTML = L.lines.map(l => `<button class="lg${F.active && !on(l) ? ' dim' : ''}" data-r="${l.route}" aria-pressed="${ui.hl === l.route}" title="${ui.hl === l.route ? 'Stop highlighting' : 'Highlight this line'}"><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${lineKind(l.rail ? 'train' : 'road', c)}: ${esc(lineLabel(l.names, l.rail))}&nbsp;<span style="color:var(--text-secondary)">(${esc(owner(l))})</span></button>`).join('') +
+    (vitems.length ? '<span>Dots: vehicles where they are, on their line (a ring while loading at a stop); hover one for details, click it to highlight its line.</span>'
+      : '<span>Turn on <code>mqtt vehicle_events on</code> to see vehicles on the map.</span>') +
     `<span><button id="cn-svg">Download SVG</button></span>`;
+  $('cn-legend').querySelectorAll('button.lg').forEach(b => b.addEventListener('click', () => pickLine(ui.hl === +b.dataset.r ? null : +b.dataset.r)));
   $('cn-svg').addEventListener('click', () => {
     const svg = host.querySelector('svg').cloneNode(true);
     svg.querySelector('.hit').remove();
+    svg.querySelectorAll('.geo-veh').forEach(x => x.remove()); /* the map, not a moment of it */
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     svg.setAttribute('font-family', 'system-ui, -apple-system, "Segoe UI", sans-serif');
     svg.setAttribute('width', svg.viewBox.baseVal.width);
@@ -2564,9 +3076,14 @@ function subwayMap(c, g) {
   });
 
   const svg = host.querySelector('svg');
-  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+  const vhits = [];
+  if (vitems.length) startVehicles(svg.querySelector('.geo-veh'), vitems, vhits);
+  const hitAt = ev => {
     const rc = svg.getBoundingClientRect();
     const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    let veh = null;
+    for (const h of vhits) { const d = Math.hypot(h.x - mx, h.y - my); if (d < 9 && (!veh || d < veh.d)) veh = { d, h }; }
+    if (veh) return { veh: veh.h, near: null, he: null };
     let near = null;
     for (const n of L.nodes) { const [x, y] = P(L.pos.get(n)); const d = Math.hypot(x - mx, y - my) - stationR.get(n); if (d < 6 && (!near || d < near.d)) near = { d, n }; }
     let ne = null;
@@ -2576,9 +3093,23 @@ function subwayMap(c, g) {
       const d = Math.hypot(sg.a[0] + u * dx - mx, sg.a[1] + u * dy - my);
       if (d < 10 && (!ne || d < ne.d)) ne = { d, e: sg.e };
     }
-    const he = ne ? ne.e : null;
+    return { veh: null, near, he: ne ? ne.e : null };
+  };
+  /* Clicking a link or station highlights a line there; clicking again moves on to the next line through it. */
+  svg.querySelector('.hit').addEventListener('click', ev => {
+    const { veh, near, he } = hitAt(ev);
+    if (veh) { pickLine(veh.route); return; }
+    const ls = (near ? [...L.linesAt.get(near.n)] : he ? he.lines : []).sort((a, b) => a.index - b.index);
+    if (!ls.length) { if (ui.hl !== null) pickLine(null); return; }
+    const i = ls.findIndex(l => l.route === ui.hl);
+    pickLine(i === ls.length - 1 && ls.length === 1 ? null : ls[(i + 1) % ls.length].route);
+  });
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const { veh, near, he } = hitAt(ev);
     if (he !== ui.hoverEdge) { ui.hoverEdge = he; subwayMap(c, g); }
+    host.querySelector('.hit').style.cursor = veh || near || he ? 'pointer' : '';
     const row = (k, v) => `<div class="r"><span class="n">${k}</span><span class="v">${v}</span></div>`;
+    if (veh) { $('tip').innerHTML = vehicleTip(veh, row); showTip(ev); return; }
     if (near) { $('tip').innerHTML = stationTip(L.st.get(near.n), row) + row('Lines', L.linesAt.get(near.n).size); showTip(ev); return; }
     if (he) {
       const A = L.st.get(he.a).name, B = L.st.get(he.b).name;
@@ -2689,12 +3220,14 @@ function render() {
 }
 
 /* ---------- navigation: #overview, #routes[/<route>], #cargo, #companies, #events, #world ---------- */
+/* Only the view on screen is drawn: hidden ones have no width to lay out charts in. */
 const VIEWS = ['overview', 'routes', 'cargo', 'companies', 'events', 'world'];
 let view = 'overview';
+let worldHl = null; // the highlighted line the 3D view last showed
 function navigate() {
   const [v, arg] = location.hash.slice(1).split('/');
   const next = VIEWS.includes(v) ? v : 'overview';
-  if (next === 'routes' && arg !== undefined && arg !== '' && !isNaN(+arg)) { ui.route = +arg; ui.cnFollow = true; }
+  if (next === 'routes' && arg !== undefined && arg !== '' && !isNaN(+arg)) { ui.route = ui.hl = +arg; ui.cnFollow = true; }
   const changed = next !== view;
   view = next;
   document.querySelectorAll('.view').forEach(el => { el.hidden = el.dataset.view !== view; });
@@ -2703,8 +3236,9 @@ function navigate() {
   if (changed) window.scrollTo(0, 0);
   World.activate(view === 'world');
   render();
-  const label = document.querySelector(`#tabs a[data-v="${view}"]`).firstChild.textContent;
-  document.title = `${label} · OpenTTD Sloppanel`;
+  /* A line highlighted elsewhere since the last visit is drawn on the map. */
+  if (view === 'world' && ui.hl !== worldHl) { worldHl = ui.hl; World.showRoute(ui.hl, ui.hl !== null); }
+  document.title = `${document.querySelector(`#tabs a[data-v="${view}"]`).firstChild.textContent} · OpenTTD Sloppanel`;
 }
 window.addEventListener('hashchange', navigate);
 /* Number keys 1–6 switch views. */
@@ -2750,15 +3284,20 @@ for (const id of ['ov-best', 'ov-worst']) {
   $(id).addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(ev.target.closest('tr[data-r]')); } });
 }
 /* Cross-links into the 3D view. */
-$('rd-map').addEventListener('click', () => { const id = ui.route; location.hash = '#world'; navigate(); World.showRoute(id, true); });
+$('rd-map').addEventListener('click', () => {
+  const id = ui.route;
+  ui.hl = worldHl = id;
+  location.hash = '#world'; navigate();
+  World.showRoute(id, true);
+});
 $('feed').addEventListener('click', ev => {
   const b = ev.target.closest('.goto');
   if (!b) return;
-  location.hash = '#world';
-  navigate();
+  location.hash = '#world'; navigate();
   World.focusTile(+b.dataset.x, +b.dataset.y);
 });
-World.onPick = id => { ui.route = id; ui.cnFollow = true; };
+/* A route picked in 3D becomes the highlighted line everywhere. */
+World.onPick = id => { ui.hl = ui.route = worldHl = id; ui.cnFollow = true; };
 World.onStatus = (cls, text) => setStatus(cls, text);
 
 /* ---------- Sloppanel banner (OpenTTD theme): pixel art on a small canvas, scaled up without smoothing ---------- */
@@ -3081,6 +3620,8 @@ if (document.fonts) document.fonts.addEventListener('loadingdone', scheduleRende
 if (params.get('connect') === '1') connect();
 /* Hook for tests and embedding: window.ottdReplay(text) */
 window.ottdReplay = replay;
+/* ...and window.ottdHandle(topic, payload), one message as if from the broker. */
+window.ottdHandle = handle;
 </script>
 </body>
 </html>

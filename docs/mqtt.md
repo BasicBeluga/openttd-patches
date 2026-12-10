@@ -121,7 +121,8 @@ company. Hovering shows what a tile is, its owner and the nearest town. It share
 connection (`dashboard.html?url=ws://host:9001&connect=1#world`), or draws the last snapshot in a
 recorded `mqtt.log`. A route from `fleet/monthly` can be drawn over the map (its stops in order, joined
 by straight lines, not along the track): pick it in the view's panel, press "Show on 3D map" in the
-route's details, or click a station on the map (again for the next route through it). Up to 512×512 the whole map is built in full detail. A bigger map has a
+route's details, or click a station on the map (again for the next route through it). The line
+highlighted in the routes or cargo views is drawn there too. Up to 512×512 the whole map is built in full detail. A bigger map has a
 coarse mesh of the whole map (cells of up to 8×8 tiles, coloured by the mean of their tiles, so
 towns, forest and water still show), and each 64×64-tile chunk near the camera is rebuilt with
 cells of 4, 2 or 1 tiles, chosen from its distance so a cell stays about 9 pixels on screen. The
@@ -131,6 +132,47 @@ cracks between levels, and a chunk only changes level once clearly past the thre
 change cross-fades over 0.4 s: the old and new meshes take complementary pixels of a 4×4 dither
 pattern (no transparency sorting needed), and the same happens to and from the global mesh. Chunks
 are built a few per frame, nearest first. A 4096×4096 map loads in about 3 s.
+
+### Detailed houses from OpenGFX
+
+With `mqtt-test/house_models.js` next to it, the 3D view draws each original house type as a
+textured 3D model made from its [OpenGFX](https://github.com/OpenTTD/OpenGFX) sprite (OpenGFX
+is GPL v2, like OpenTTD), in all four climates and with the four colour variants the game picks
+per tile. "Detailed houses (OpenGFX)" in the side panel switches back to plain blocks; without
+the file the option is hidden. NewGRF houses (type 110 and up) stay blocks.
+
+`mqtt-test/models/house_models.py` makes the file:
+
+```bash
+git clone --depth 1 https://github.com/OpenTTD/OpenGFX /tmp/opengfx
+```
+
+```bash
+python3 mqtt-test/models/house_models.py /tmp/opengfx --preview /tmp/house-preview
+```
+
+It needs Python 3 with numpy and Pillow, and `cpp`. For each house type it reads from
+`src/table/town_land.h` the sprite the finished house draws, with its bounding box and
+recolouring, and from OpenGFX's `.pnml` files (read by `models/ogfx.py`) where that sprite is in
+the PNG sheets. Then:
+
+1. **Shape.** A box with a flat, gabled (ridge along x or y) or hipped roof. Its footprint, wall
+   height and ridge height are searched so that its outline, drawn with the game's projection,
+   best overlaps the sprite's opaque pixels (median overlap 0.88 intersection over union).
+2. **Texture.** Each face the game's camera sees gets the sprite pixels it covers, so windows,
+   doors and roof tiles stay where the artist drew them. The faces the game never shows (north-east
+   and north-west) reuse the opposite face, a little darker.
+3. **Ground.** The house's ground sprite (pavement, gardens, the stadium pitch) is unprojected
+   onto the tile.
+
+Heights keep the sprites' proportions: a unit of height is drawn 1 pixel tall, while a unit
+across is about 2.45 pixels, so a model is 1/(16·√6) tiles per unit. The terrain is exaggerated
+by the Height slider and the houses are not, so a house on a slope stands on a levelled
+foundation. The textures sit in one 8-bit PNG atlas (about 460 kB), drawn with nearest-texel
+sampling up close and mipmaps further away. Seen from afar, the blocks at the coarser levels of
+detail take each model's roof colour and height. Sprites that are not one convex building, such
+as parks, the stadium and some houses with two small buildings on a tile, fit less well (overlap
+0.4 to 0.6). `--preview` writes the atlas and each house's fit to a directory.
 
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
 minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
@@ -306,6 +348,15 @@ class MqttEcho extends GSController {
   wait for the next input (`game_speed` only took effect when the run ended).
 - `sample_map.sav`: that map after 7 game months with 3 BusTestAI companies (seed 12345).
   Resume it with `LOAD=mqtt-test/sample_map.sav mqtt-test/run.sh`.
+- `preview_data.py <mqtt.log or data.json> --out <file>`: cuts a recording down to what the dashboard
+  draws (status, the monthly economy, fleet and cargo snapshots, vehicle events; `--industry` keeps
+  `industry/monthly`). `--until <YYYY-MM-DD>` drops everything dated later, `--months <n>` keeps the last
+  n snapshots. A `.json` name writes `[topic, payload]` pairs, as `lines_export.py` reads; any other name
+  writes a log for the dashboard's "Load mqtt.log".
+- `green_co_1969.json`: a sample from a player's save (Green & Co., 14 Aug 1969, day length 20; three
+  companies, 76 routes, 376 vehicles), recorded with `ALLOW_MISSING_NEWGRF=1` as its 92 NewGRFs were not
+  available. Only the 1 Sep 1969 snapshot and the first days' vehicle events are kept
+  (`--until 1969-09-01`): after that its vehicles had stopped.
 
 Options for `run.sh`, as environment variables:
 
@@ -314,7 +365,13 @@ Options for `run.sh`, as environment variables:
   `SPEED=0` runs as fast as possible: about 270x normal on a 4-core container with 3 AIs,
   so `SPEED=0 mqtt-test/run.sh 60` covers about 22 game years. At normal speed one game
   month is about one real minute.
-- `LOAD=<savegame>`: resume a saved map instead of generating one.
+- `LOAD=<savegame>`: resume a saved map instead of generating one. A save written while paused
+  is unpaused.
+- `ALLOW_MISSING_NEWGRF=1`: with `LOAD`, load a save even if some of its NewGRFs are not present.
+  It sets `OPENTTD_ALLOW_MISSING_NEWGRF` for the server, which then loads the save as single player
+  does, with the missing NewGRFs disabled, and without the error pause that a dedicated server can't
+  leave. Clients can't join such a server, and vehicles, cargos and industries from the missing
+  NewGRFs may stop working: the first monthly snapshot is the one to trust.
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
 - `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
   (default `symmetric`), set before the AIs start.
@@ -382,7 +439,30 @@ interchange as one ringed symbol), links at 45° steps in roughly their real dir
 evenly spaced (rail two steps, bus one), lines sharing a link side by side, and rail drawn
 thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
 goes, as a matrix of planned monthly flow from each origin to each destination, or a
-geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
+geographic map drawn as in the game's isometric view, with tables of its links and stations.
+A company filter (on the routes table and the network card) narrows the routes and networks to
+one company's, and a line picker steps through that company's lines (or everyone's) with ◀ ▶.
+The picked line, a route selected in the routes table, or a line clicked on the subway map or its
+legend is highlighted: on the subway map it is drawn on top and everything else fades; on the
+geographic map the view zooms to it ("Show whole network" zooms back out) and it is drawn as a
+glowing road with a lane each way, its colour shading along the round trip, its stops numbered
+in order, and its vehicles on it where they are, from vehicle events: since its last arrival a
+vehicle is a ring at that stop, since its last departure a dot (with a tail showing its heading)
+partway to the next stop, by the time since it left over the leg's usual time (median of the
+last trips seen on that leg, else cargodist's average travel time, else the timetable), held
+short of the stop when overdue; hovering one gives these figures. Live, dots move on between
+messages at the server's measured tick rate (for up to 3 s without news); a replay shows the
+last recorded moment. Without vehicle events the vehicles are pulses evenly spaced along the
+route, one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s).
+The course is straight from stop to stop, since the bridge does not send the track's path.
+With vehicle events the subway map shows every line's vehicles the same way, each on its own
+line's course (a rail line's way back to its first stop retraces its stops), faded with their
+line when another line is highlighted; hovering one gives its figures and clicking it
+highlights its line. "Download SVG" leaves the vehicles out.
+The geographic map shows them too: the highlighted route's on its road as above, every other
+route's as smaller dots in its company's colour on the link for their direction of travel
+(faded when outside the highlight or the selected company). Motion
+stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.

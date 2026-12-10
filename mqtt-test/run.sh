@@ -15,6 +15,8 @@
 # Set MAP_BITS=<n> to generate a 2^n x 2^n map (JGRPP allows up to 2^20 a side, 2^28 tiles); GEN_WAIT=<seconds>
 #   to give generation time before connecting (default 8; about 240 for 4096x4096).
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
+#   A save paused when it was written is unpaused. Set ALLOW_MISSING_NEWGRF=1 to load one whose NewGRFs aren't all present
+#   (they are disabled, as in single player: vehicles and industries from them may stop working).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OPENTTD="${OPENTTD:-$HERE/../build/openttd}"
@@ -51,6 +53,7 @@ if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; FREIGHT=0; S
 RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
 SHARING=$([ "${SHARING_AI:-0}" = "1" ] && echo 1 || echo 0)
 TOTAL_AI=$((NUM_AI + RAIL + FREIGHT + SHARING))
+[ "${ALLOW_MISSING_NEWGRF:-0}" = "1" ] && export OPENTTD_ALLOW_MISSING_NEWGRF=1
 "$OPENTTD" -D -x -c "$HERE/$CFG_FILE" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 exec 3>"$FIFO"
@@ -86,7 +89,7 @@ if [ "${TIMETABLE:-0}" = "1" ]; then
   done
   sleep 1
 fi
-[ "$TOTAL_AI" -gt 0 ] && cmd "unpause"
+if [ "$TOTAL_AI" -gt 0 ] || [ -n "$LOAD" ]; then cmd "unpause"; fi
 cmd "game_speed ${SPEED:-100}"
 echo "Running for ${DURATION}s..."
 if [ "${TIMETABLE:-0}" = "1" ] && [ "$NUM_AI" -ge 3 ]; then
