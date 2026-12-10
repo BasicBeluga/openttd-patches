@@ -241,9 +241,15 @@ The picked line, a route selected in the routes table, or a line clicked on the 
 legend is highlighted: on the subway map it is drawn on top and everything else fades; on the
 geographic map the view zooms to it ("Show whole network" zooms back out) and it is drawn as a
 glowing road with a lane each way, its colour shading along the round trip, its stops numbered
-in order, and a pulse per vehicle (evenly spaced, not their live positions) running along it,
-one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s); the
-course is straight from stop to stop, since the bridge does not send the track's path. Motion
+in order, and its vehicles on it where they are, from vehicle events: since its last arrival a
+vehicle is a ring at that stop, since its last departure a dot (with a tail showing its heading)
+partway to the next stop, by the time since it left over the leg's usual time (median of the
+last trips seen on that leg, else cargodist's average travel time, else the timetable), held
+short of the stop when overdue; hovering one gives these figures. Live, dots move on between
+messages at the server's measured tick rate (for up to 3 s without news); a replay shows the
+last recorded moment. Without vehicle events the vehicles are pulses evenly spaced along the
+route, one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s).
+The course is straight from stop to stop, since the bridge does not send the track's path. Motion
 stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
