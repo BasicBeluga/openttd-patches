@@ -133,6 +133,7 @@ bool NetworkMqttConnect(std::string_view host, uint16_t port, std::string_view p
 
 void NetworkMqttDisconnect()
 {
+	NetworkMqttWaitForMap();
 	if (_mqtt == nullptr) return;
 
 	if (_mqtt_connected) {
@@ -191,6 +192,7 @@ void NetworkMqttLoop()
 {
 	if (_mqtt == nullptr) return;
 
+	NetworkMqttMapReport();
 	if (_mqtt_map_pending && _mqtt_connected && _game_mode == GameMode::Normal) {
 		_mqtt_map_pending = false;
 		NetworkMqttPublishMap();

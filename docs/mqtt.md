@@ -84,7 +84,7 @@ per link is 0 because cargo is not assigned to a next hop.
 A snapshot of the whole map, retained so a viewer that connects later gets it. JSON with:
 
 - `size_x`, `size_y`, `date`, `year`, `tick`, `landscape` (0 temperate, 1 arctic, 2 tropic, 3 toyland), `snow_line` (arctic only, else `-1`).
-- `data`: four planes of `size_x × size_y` bytes each, in tile index order (x fastest): `height` (tile corner height level, capped at 255), `class`, `detail` and `extra`. Deflated with zlib (`encoding` `deflate+base64`; browsers inflate it with `DecompressionStream('deflate')`), or plain `base64` in a build without zlib. A 256×256 map is about 70 kB.
+- `data`: four planes of `size_x × size_y` bytes each, in tile index order (x fastest): `height` (tile corner height level, capped at 255), `class`, `detail` and `extra`. Deflated with zlib (`encoding` `deflate+base64`; browsers inflate it with `DecompressionStream('deflate')`), or plain `base64` in a build without zlib. A 256×256 map is about 70 kB, a 4096×4096 one about 18 MB.
 - `towns` (name, position, population), `industries` (name, type, position, size), `industry_types` (type id → name), `companies` (name, colour index) and `bridges` (both ends, deck height level, transport type 0 rail / 1 road / 2 water, owner).
 
 | `class` | Tile | `detail` | `extra` |
@@ -106,6 +106,10 @@ A snapshot of the whole map, retained so a viewer that connects later gets it. J
 
 Owners are company ids, 15 for a town and 16 for none.
 
+Only reading the tiles runs on the game thread (about 0.3 s for 4096×4096); compressing and
+sending run on a background thread (about 3.5 s more at that size), and `mqtt disconnect` waits
+for it. The server console reports both times and the size.
+
 `mqtt-test/world.html` draws it in 3D in the browser (WebGL2, no libraries): terrain with sea,
 rivers and canals, trees, houses (height from residents), industries, stations, depots, bridges,
 rail and road, with town and industry names. Drag to pan, right-drag or Shift-drag to rotate,
@@ -113,7 +117,15 @@ scroll to zoom; on touch, one finger pans and two fingers pinch and rotate; WASD
 Q/E turn, R resets. A slider exaggerates height, and "Colour by owner" tints rail and stations by
 company. Hovering shows what a tile is, its owner and the nearest town. It reads a live broker
 like the dashboard (`world.html?url=ws://host:9001&connect=1`), or the last snapshot in a
-recorded `mqtt.log`. Maps much larger than 1024×1024 are slow to build in the browser.
+recorded `mqtt.log`. Up to 512×512 the whole map is built in full detail. A bigger map is drawn
+as a coarse mesh (cells of up to 8×8 tiles, coloured by the mean of their tiles, so towns, forest
+and water still show), and when zoomed in, 64×64-tile chunks around the view are built in full
+detail, a few per frame, and dropped again when far away. A 4096×4096 map loads in about 3 s.
+
+`run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three
+minutes; give it time with `GEN_WAIT=240`), and sends `mqtt map` before saving, so a recording
+ends with a current map. Large maps run slowly: 4096×4096 with three AIs reaches only a few
+game months in two minutes at full speed on four cores.
 
 ## Line-guide diagrams: `lines_export.py`
 

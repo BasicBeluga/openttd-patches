@@ -1180,7 +1180,6 @@ static bool ConMqtt(std::span<std::string_view> argv)
 			return true;
 		}
 		NetworkMqttPublishMap();
-		IConsolePrint(CC_INFO, "MQTT: published the map.");
 		return true;
 	}
 	if (sub == "publish") {

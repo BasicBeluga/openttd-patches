@@ -10,3 +10,4 @@ docs/source/*
 *.tmp
 /mqtt-test/out
 /mqtt-test/save
+mqtt-test/.test-*.cfg

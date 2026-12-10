@@ -142,7 +142,8 @@ const opts = { build: true, trees: true, labels: true, owner: false };
 
 /* ---------- decoding ---------- */
 async function decodeMap(j) {
-  const bin = Uint8Array.from(atob(j.data), ch => ch.charCodeAt(0));
+  /* A data: URL decodes base64 natively, much faster than atob for a big map. */
+  const bin = new Uint8Array(await (await fetch('data:application/octet-stream;base64,' + j.data)).arrayBuffer());
   let raw = bin;
   if (j.encoding === 'deflate+base64') {
     const ds = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'));
@@ -202,7 +203,8 @@ function pyramid(buf, cx, cz, s, y0, y1, col) {
 }
 function rand(i, k) { let h = (i * 374761393 + k * 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
 
-function buildMeshes(w) {
+/* Full-detail meshes for tiles x0..x1-1, y0..y1-1. */
+function buildMeshes(w, x0, y0, x1, y1) {
   const SX = w.size_x, SY = w.size_y, H = w.height, S = hScale * 0.5;
   const terrain = new Buf(), decal = new Buf(), solid = new Buf();
   const hAt = (x, y) => H[Math.min(y, SY - 1) * SX + Math.min(x, SX - 1)] * S;
@@ -222,8 +224,8 @@ function buildMeshes(w) {
   const DIRMID = [[0, .5], [.5, 1], [1, .5], [.5, 0]]; // DiagDirection NE, SE, SW, NW
   const RAIL = hex('#3b3530'), ROAD = hex('#5d5f63'), TRAM = hex('#2f3033'), WATER = hex('#3f86c6');
 
-  for (let y = 0; y < SY - 1; y++) {
-    for (let x = 0; x < SX - 1; x++) {
+  for (let y = y0; y < Math.min(y1, SY - 1); y++) {
+    for (let x = x0; x < Math.min(x1, SX - 1); x++) {
       const i = y * SX + x, cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
       if (cls === C.VOID) continue;
       let g = GROUND_RGB[cls] || GROUND_RGB[C.GRASS];
@@ -289,11 +291,12 @@ function buildMeshes(w) {
     }
   }
   for (const b of w.bridges) {
+    if (b.x1 < x0 || b.x1 >= x1 || b.y1 < y0 || b.y1 >= y1) continue;
     const z = b.z * S + 0.05, col = b.transport === 0 ? hex('#8c3b2e') : b.transport === 1 ? hex('#8d8f94') : hex('#6f6a5f');
-    const x0 = Math.min(b.y1, b.y2), x1 = Math.max(b.y1, b.y2) + 1, z0 = Math.min(b.x1, b.x2), z1 = Math.max(b.x1, b.x2) + 1;
+    const wx0 = Math.min(b.y1, b.y2), wx1 = Math.max(b.y1, b.y2) + 1, wz0 = Math.min(b.x1, b.x2), wz1 = Math.max(b.x1, b.x2) + 1;
     const along = b.x1 !== b.x2; // spans tile x = world z
-    if (along) box(solid, x0 + .25, z0 + .5, x1 - .25, z1 - .5, z - .12, z, col);
-    else box(solid, x0 + .5, z0 + .25, x1 - .5, z1 - .25, z - .12, z, col);
+    if (along) box(solid, wx0 + .25, wz0 + .5, wx1 - .25, wz1 - .5, z - .12, z, col);
+    else box(solid, wx0 + .5, wz0 + .25, wx1 - .5, wz1 - .25, z - .12, z, col);
   }
   return { terrain, decal, solid };
 }
@@ -301,7 +304,7 @@ function buildMeshes(w) {
 /* ---------- WebGL ---------- */
 const canvas = $('view');
 const gl = canvas.getContext('webgl2', { antialias: true });
-let prog = null, layers = [];
+let prog = null;
 function initGL() {
   if (!gl) return false;
   const vs = `#version 300 es
@@ -318,6 +321,7 @@ function initGL() {
   return true;
 }
 function upload(buf) {
+  if (!buf.n) return null;
   const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
   const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
   gl.bufferData(gl.ARRAY_BUFFER, buf.a.subarray(0, buf.n), gl.STATIC_DRAW);
@@ -327,11 +331,107 @@ function upload(buf) {
   gl.bindVertexArray(null);
   return { vao, vb, count: buf.n / 6 };
 }
+const free = g => { if (g) { gl.deleteBuffer(g.vb); gl.deleteVertexArray(g.vao); } };
+
+/*
+ * Level of detail. The map is cut into CH×CH tile chunks. A small map is built in full detail at once.
+ * A big one is drawn as a coarse mesh (one cell per L×L tiles, coloured by the mean of its tiles) and
+ * chunks near the camera are built in full detail, a few per frame, when zoomed in; far ones are dropped.
+ */
+const CH = 64, FULL_TILES = 512 * 512, COARSE_CELLS = 600000, DETAIL_DIST = 170, MAX_DETAIL = 90;
+let lod = null; // { L, nx, ny, cellCol, supers: [{ geo, ranges }], detail: Map(key -> {geo..}), queue }
+function tileColour(w, i) {
+  const cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
+  if (cls === C.HOUSE) return HOUSE[ext % HOUSE.length].map(v => v * 0.8 + 0.08);
+  if (cls === C.INDUSTRY) return INDUSTRY[det % INDUSTRY.length];
+  if (cls === C.ROAD || cls === C.CROSSING) return [0.42, 0.43, 0.44];
+  if (cls === C.RAIL) return [0.35, 0.31, 0.27];
+  if (cls === C.TREES) return (det >> 4) === 2 ? GROUND_RGB[w.landscape === 2 ? C.DESERT : C.SNOW] : [0.25, 0.47, 0.2];
+  return GROUND_RGB[cls] || GROUND_RGB[C.GRASS];
+}
+function prepareLod(w) {
+  const SX = w.size_x, SY = w.size_y;
+  let L = 1;
+  while ((SX / L) * (SY / L) > COARSE_CELLS) L *= 2;
+  const nx = Math.ceil(SX / L), ny = Math.ceil(SY / L), cellCol = new Float32Array(nx * ny * 3), cnt = new Uint32Array(nx * ny);
+  for (let y = 0; y < SY - 1; y++) {
+    const row = ((y / L) | 0) * nx;
+    for (let x = 0; x < SX - 1; x++) {
+      const i = y * SX + x;
+      if (w.cls[i] === C.VOID) continue;
+      const c = tileColour(w, i), k = row + ((x / L) | 0);
+      cellCol[k * 3] += c[0]; cellCol[k * 3 + 1] += c[1]; cellCol[k * 3 + 2] += c[2]; cnt[k]++;
+    }
+  }
+  for (let k = 0; k < nx * ny; k++) if (cnt[k]) for (let j = 0; j < 3; j++) cellCol[k * 3 + j] /= cnt[k];
+  return { L, nx, ny, cellCol, cnt, supers: [], detail: new Map(), queue: [] };
+}
+/* Coarse mesh, in super-chunks of 4×4 chunks; each chunk's vertices are one range, so detailed chunks can be skipped. */
+function buildCoarse(w) {
+  const { L, nx, cellCol, cnt } = lod, SX = w.size_x, SY = w.size_y, H = w.height, S = hScale * 0.5;
+  const hAt = (x, y) => H[Math.min(y, SY - 1) * SX + Math.min(x, SX - 1)] * S;
+  for (const sp of lod.supers) free(sp.geo);
+  lod.supers = [];
+  const nCX = Math.ceil(SX / CH), nCY = Math.ceil(SY / CH), SUP = 4;
+  for (let sy = 0; sy < nCY; sy += SUP) for (let sx = 0; sx < nCX; sx += SUP) {
+    const buf = new Buf(), ranges = [];
+    for (let cy = sy; cy < Math.min(nCY, sy + SUP); cy++) for (let cx = sx; cx < Math.min(nCX, sx + SUP); cx++) {
+      const first = buf.n / 6;
+      for (let y = cy * CH; y < Math.min(SY - 1, (cy + 1) * CH); y += L) for (let x = cx * CH; x < Math.min(SX - 1, (cx + 1) * CH); x += L) {
+        const k = ((y / L) | 0) * nx + ((x / L) | 0);
+        if (!cnt[k]) continue;
+        const col = [cellCol[k * 3], cellCol[k * 3 + 1], cellCol[k * 3 + 2]];
+        const x2 = Math.min(SX - 1, x + L), y2 = Math.min(SY - 1, y + L);
+        const N = [y, hAt(x, y), x], W = [y, hAt(x2, y), x2], E = [y2, hAt(x, y2), x], So = [y2, hAt(x2, y2), x2];
+        tri(buf, N, So, W, col); tri(buf, N, So, E, col);
+      }
+      ranges.push({ key: cy * 100000 + cx, first, count: buf.n / 6 - first });
+    }
+    lod.supers.push({ geo: upload(buf), ranges });
+  }
+}
+function buildDetail(w, cx, cy) {
+  const m = buildMeshes(w, cx * CH, cy * CH, (cx + 1) * CH, (cy + 1) * CH);
+  return { terrain: upload(m.terrain), decal: upload(m.decal), solid: upload(m.solid) };
+}
+function dropDetail(key) {
+  const d = lod.detail.get(key);
+  if (d) { free(d.terrain); free(d.decal); free(d.solid); lod.detail.delete(key); }
+}
+/* Which chunks should be in full detail now: all for a small map, else those near the camera target when zoomed in. */
+function wantedChunks(w) {
+  const nCX = Math.ceil(w.size_x / CH), nCY = Math.ceil(w.size_y / CH), out = [];
+  const small = w.size_x * w.size_y <= FULL_TILES;
+  if (!small && cam.dist > DETAIL_DIST) return out;
+  const R = small ? Infinity : Math.min(300, cam.dist * 1.3 + 40);
+  for (let cy = 0; cy < nCY; cy++) for (let cx = 0; cx < nCX; cx++) {
+    /* Distance from the target (world x = tile y, z = tile x) to the chunk's centre. */
+    const d = Math.hypot((cy + 0.5) * CH - cam.tx, (cx + 0.5) * CH - cam.tz);
+    if (d <= R + CH * 0.71) out.push({ key: cy * 100000 + cx, cx, cy, d });
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out.slice(0, small ? out.length : MAX_DETAIL);
+}
+function updateDetail() {
+  if (!lod || !world) return false;
+  const want = wantedChunks(world), keys = new Set(want.map(c => c.key));
+  for (const key of [...lod.detail.keys()]) if (!keys.has(key)) dropDetail(key);
+  const t0 = performance.now();
+  let built = 0;
+  for (const c of want) {
+    if (lod.detail.has(c.key)) continue;
+    if (built && performance.now() - t0 > 14) return true; // more to do next frame
+    lod.detail.set(c.key, buildDetail(world, c.cx, c.cy));
+    built++;
+  }
+  return false;
+}
 function rebuild() {
   if (!world || !gl) return;
-  for (const l of layers) gl.deleteBuffer(l.vb), gl.deleteVertexArray(l.vao);
-  const m = buildMeshes(world);
-  layers = [{ ...upload(m.terrain) }, { ...upload(m.decal), offset: true }, { ...upload(m.solid) }];
+  if (!lod) lod = prepareLod(world);
+  for (const key of [...lod.detail.keys()]) dropDetail(key);
+  if (world.size_x * world.size_y > FULL_TILES) buildCoarse(world);
+  else { for (const sp of lod.supers) free(sp.geo); lod.supers = []; while (updateDetail()); }
   draw();
 }
 
@@ -390,7 +490,7 @@ function frame() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  if (!gl || !world) return;
+  if (!gl || !world || !lod) return;
   gl.viewport(0, 0, w, h);
   const sky = cssColour('--sky-bottom');
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -399,11 +499,25 @@ function frame() {
   gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'm'), false, m);
   gl.uniform3fv(gl.getUniformLocation(prog, 'fog'), sky);
   gl.uniform2f(gl.getUniformLocation(prog, 'fr'), cam.dist * 1.2, cam.dist * 3.5 + 200);
-  for (const l of layers) {
-    if (l.offset) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4); } else gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.bindVertexArray(l.vao); gl.drawArrays(gl.TRIANGLES, 0, l.count);
+  const more = updateDetail();
+  const geo = g => { if (g) { gl.bindVertexArray(g.vao); gl.drawArrays(gl.TRIANGLES, 0, g.count); } };
+  for (const sp of lod.supers) {
+    if (!sp.geo) continue;
+    gl.bindVertexArray(sp.geo.vao);
+    /* Draw the runs of chunks that are not in full detail. */
+    let start = -1, end = -1;
+    for (const r of sp.ranges) {
+      if (lod.detail.has(r.key) || !r.count) { if (start >= 0) gl.drawArrays(gl.TRIANGLES, start, end - start), start = -1; continue; }
+      if (start < 0) start = r.first;
+      end = r.first + r.count;
+    }
+    if (start >= 0) gl.drawArrays(gl.TRIANGLES, start, end - start);
   }
+  for (const d of lod.detail.values()) geo(d.terrain), geo(d.solid);
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4);
+  for (const d of lod.detail.values()) geo(d.decal);
   gl.disable(gl.POLYGON_OFFSET_FILL);
+  if (more) draw();
   placeLabels(m, w / dpr, h / dpr);
 }
 function project(m, p, W, H) {
@@ -416,17 +530,19 @@ function placeLabels(m, W, H) {
   const host = $('labels');
   if (!opts.labels || !world) { host.innerHTML = ''; return; }
   const placed = [], out = [];
-  const towns = [...world.towns].sort((a, b) => b.population - a.population);
-  for (const t of towns) {
+  for (const t of world.townsByPop) {
     const p = project(m, [t.y + .5, groundAt(t.y + .5, t.x + .5) + 1.5, t.x + .5], W, H);
     if (!p || p[0] < 0 || p[0] > W || p[1] < 40 || p[1] > H) continue;
     const size = Math.max(11, Math.min(17, 11 + Math.log10(Math.max(10, t.population)) * 1.3));
-    const wd = t.name.length * size * 0.56, box = [p[0] - wd / 2, p[1] - size - 2, p[0] + wd / 2, p[1]];
+    if (out.length >= 70) break;
+    /* Keep some air round each name, so a big map does not turn into a wall of text. */
+    const wd = t.name.length * size * 0.56, box = [p[0] - wd / 2 - 18, p[1] - size - 10, p[0] + wd / 2 + 18, p[1] + 8];
     if (placed.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
     placed.push(box);
     out.push(`<span style="left:${p[0].toFixed(0)}px;top:${p[1].toFixed(0)}px;font-size:${size.toFixed(0)}px">${esc(t.name)}</span>`);
   }
   if (cam.dist < 70) for (const ind of world.industries) {
+    if (Math.hypot(ind.y - cam.tx, ind.x - cam.tz) > cam.dist * 2.5) continue;
     const p = project(m, [ind.y + ind.h / 2, groundAt(ind.y + ind.h / 2, ind.x + ind.w / 2) + 2, ind.x + ind.w / 2], W, H);
     if (!p || p[0] < 0 || p[0] > W || p[1] < 40 || p[1] > H) continue;
     const wd = ind.name.length * 6.2, box = [p[0] - wd / 2, p[1] - 13, p[0] + wd / 2, p[1]];
@@ -562,9 +678,12 @@ $('legend').innerHTML = LEGEND.map(([n, c]) => `<span><i style="background:${GRO
 function setStatus(cls, text) { $('status').className = 'pill ' + cls; $('statustext').textContent = text; }
 async function showMap(j) {
   const first = !world;
-  world = await decodeMap(j);
+  const next = await decodeMap(j);
+  if (lod) { for (const key of [...lod.detail.keys()]) dropDetail(key); for (const sp of lod.supers) free(sp.geo); lod = null; }
+  world = next;
+  world.townsByPop = [...world.towns].sort((a, b) => b.population - a.population);
   $('empty').style.display = 'none';
-  $('meta').textContent = `${world.size_x}×${world.size_y} tiles · ${world.date} · ${world.towns.length} towns, ${world.industries.length} industries`;
+  $('meta').textContent = `${world.size_x}×${world.size_y} tiles${world.size_x * world.size_y > FULL_TILES ? ' (zoom in for full detail)' : ''} · ${world.date} · ${world.towns.length} towns, ${world.industries.length} industries`;
   $('companies').innerHTML = world.companies.length
     ? world.companies.map(c => `<span><i style="background:rgb(${(COMPANY[c.colour] || COMPANY[14]).map(v => Math.round(v * 255)).join(',')})"></i>${esc(c.name)}</span>`).join('')
     : '<span>None</span>';

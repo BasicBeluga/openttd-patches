@@ -8,6 +8,7 @@
 # Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
 # Set RAIL_AI=1 to add a RailTestAI company (passenger rail to a hub, with feeder buses) after the bus AIs.
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
+# Set MAP_BITS=<n> to generate a 2^n x 2^n map instead of 256x256 (JGRPP allows up to 2^20 a side, 2^28 tiles).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OPENTTD="${OPENTTD:-$HERE/../build/openttd}"
@@ -15,6 +16,12 @@ DURATION="${1:-360}"; NUM_AI="${2:-3}"; SEED="${3:-12345}"
 OUT="${OUT:-$HERE/out}"
 
 mkdir -p "$OUT"
+CFG="$HERE/test.cfg"
+if [ -n "$MAP_BITS" ]; then
+  # The config must stay next to ai/ and game/, so the variant is written there (and ignored by git).
+  CFG="$HERE/.test-$MAP_BITS.cfg"
+  sed -e "s/^map_x = .*/map_x = $MAP_BITS/" -e "s/^map_y = .*/map_y = $MAP_BITS/" "$HERE/test.cfg" > "$CFG"
+fi
 # ai/ and game/ next to test.cfg are found automatically.
 
 pgrep -x mosquitto >/dev/null || mosquitto -d -c "$HERE/mosquitto.conf"
@@ -26,10 +33,10 @@ FIFO="$OUT/console.fifo"; rm -f "$FIFO"; mkfifo "$FIFO"
 if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; else MAP_ARGS=(-G "$SEED"); fi
 RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
 TOTAL_AI=$((NUM_AI + RAIL))
-"$OPENTTD" -D -x -c "$HERE/test.cfg" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
+"$OPENTTD" -D -x -c "$CFG" "${MAP_ARGS[@]}" ${OTTD_ARGS:-} < "$FIFO" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 exec 3>"$FIFO"
-sleep 8
+for ((w = 0; w < ${GEN_WAIT:-8}; w++)); do sleep 1; done
 echo "mqtt connect 127.0.0.1 1883 openttd" >&3
 sleep 2
 [ "${VEHICLE_EVENTS:-0}" = "1" ] && echo "mqtt vehicle_events on" >&3
@@ -61,6 +68,8 @@ if [ "${TIMETABLE:-0}" = "1" ] && [ "$NUM_AI" -ge 3 ]; then
 else
   sleep "$DURATION"
 fi
+echo "mqtt map" >&3
+sleep 2
 echo "save ${SAVE_NAME:-sample_map}" >&3
 sleep 3
 echo "quit" >&3

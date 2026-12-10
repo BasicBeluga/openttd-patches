@@ -35,12 +35,16 @@
 #include "../company_base.h"
 #include "../house.h"
 #include "../landscape.h"
+#include "../console_func.h"
 #include "../3rdparty/nlohmann/json.hpp"
 
 #include "table/strings.h"
 
 #include <set>
 #include <vector>
+#include <chrono>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #if defined(WITH_ZLIB)
@@ -355,6 +359,10 @@ enum MqttTileClass : uint8_t {
 	MTC_STATION, MTC_TUNNEL, MTC_BRIDGE_HEAD, MTC_OBJECT,
 };
 
+static std::thread _mqtt_map_thread; ///< Compresses and sends a map snapshot.
+static std::mutex _mqtt_map_report_mutex;
+static std::string _mqtt_map_report; ///< Result of the last snapshot, printed on the game thread.
+
 static std::string MqttBase64(const uint8_t *data, size_t len)
 {
 	static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -477,6 +485,7 @@ void NetworkMqttPublishMap()
 {
 	if (!NetworkMqttIsActive()) return;
 
+	const auto started = std::chrono::steady_clock::now();
 	const size_t size = Map::Size();
 	std::vector<uint8_t> planes(size * 4);
 	nlohmann::json bridges = nlohmann::json::array();
@@ -496,18 +505,6 @@ void NetworkMqttPublishMap()
 			}
 		}
 	}
-
-	std::string encoding = "base64";
-	std::string data;
-#if defined(WITH_ZLIB)
-	uLongf packed_len = compressBound(static_cast<uLong>(planes.size()));
-	std::vector<uint8_t> packed(packed_len);
-	if (compress2(packed.data(), &packed_len, planes.data(), static_cast<uLong>(planes.size()), 6) == Z_OK) {
-		data = MqttBase64(packed.data(), packed_len);
-		encoding = "deflate+base64";
-	}
-#endif
-	if (data.empty()) data = MqttBase64(planes.data(), planes.size());
 
 	nlohmann::json towns = nlohmann::json::array();
 	for (const Town *town : Town::Iterate()) {
@@ -540,13 +537,52 @@ void NetworkMqttPublishMap()
 		{"landscape", to_underlying(_settings_game.game_creation.landscape)},
 		{"snow_line", _settings_game.game_creation.landscape == LandscapeType::Arctic ? GetSnowLine() : -1},
 		{"planes", {"height", "class", "detail", "extra"}},
-		{"encoding", encoding},
-		{"data", std::move(data)},
 		{"towns", std::move(towns)},
 		{"industries", std::move(industries)},
 		{"industry_types", std::move(industry_types)},
 		{"companies", std::move(companies)},
 		{"bridges", std::move(bridges)},
 	};
-	NetworkMqttPublish("map/tiles", j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), true);
+	const auto game_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+
+	/* Compressing a big map takes seconds: do that, and sending, off the game thread. Only one at a time. */
+	NetworkMqttWaitForMap();
+	_mqtt_map_thread = std::thread([planes = std::move(planes), j = std::move(j), game_ms, started]() mutable {
+		std::string encoding = "base64";
+		std::string data;
+#if defined(WITH_ZLIB)
+		uLongf packed_len = compressBound(static_cast<uLong>(planes.size()));
+		std::vector<uint8_t> packed(packed_len);
+		if (compress2(packed.data(), &packed_len, planes.data(), static_cast<uLong>(planes.size()), 6) == Z_OK) {
+			data = MqttBase64(packed.data(), packed_len);
+			encoding = "deflate+base64";
+		}
+#endif
+		if (data.empty()) data = MqttBase64(planes.data(), planes.size());
+		planes = {};
+		j["encoding"] = encoding;
+		j["data"] = std::move(data);
+		const std::string payload = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+		NetworkMqttPublish("map/tiles", payload, true);
+		const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+		std::lock_guard<std::mutex> lock(_mqtt_map_report_mutex);
+		_mqtt_map_report = fmt::format("MQTT: published the map, {} kB: {} ms on the game thread, {} ms in all.", payload.size() / 1024, game_ms, total_ms);
+	});
+}
+
+/** Wait for a map snapshot still being compressed or sent. Called before disconnecting. */
+void NetworkMqttWaitForMap()
+{
+	if (_mqtt_map_thread.joinable()) _mqtt_map_thread.join();
+}
+
+/** Print the result of the last map snapshot, on the game thread. */
+void NetworkMqttMapReport()
+{
+	std::string report;
+	{
+		std::lock_guard<std::mutex> lock(_mqtt_map_report_mutex);
+		report.swap(_mqtt_map_report);
+	}
+	if (!report.empty()) IConsolePrint(CC_INFO, "{}", report);
 }
