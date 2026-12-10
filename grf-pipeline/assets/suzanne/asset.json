@@ -6,9 +6,10 @@
 	"footprint": [1, 1],
 	"max_height": 0.8,
 	"views": 4,
+	"ground_shadow": true,
 	"materials": {
-		"Statue": {"colour": [0.45, 0.45, 0.45], "roughness": 0.35, "ramp": "cc1"},
-		"Stone":  {"colour": [0.28, 0.26, 0.23], "roughness": 0.9,  "ramp": "grey"}
+		"Statue": {"preset": "company_paint"},
+		"Stone":  {"preset": "stone"}
 	},
 	"object": {
 		"class": "3DPL",

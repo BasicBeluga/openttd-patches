@@ -1,0 +1,19 @@
+{
+	"_comment": "Material presets: an asset's material says {\"preset\": name} and may override any key. colour/roughness/metallic set a flat surface in Blender (left out: the model's own material and textures are kept). ramps: the palette ramps (pipeline/ttdpal.py) the 8bpp sprite may draw it with; each pixel takes the ramp nearest its unlit colour, then the entry in it nearest its rendered lightness. ramp: one ramp only; cc1 and cc2 are the company colours.",
+
+	"stone":          {"colour": [0.28, 0.26, 0.23], "roughness": 0.9,  "ramps": ["grey"]},
+	"concrete":       {"colour": [0.33, 0.33, 0.32], "roughness": 0.95, "ramps": ["grey", "bluegrey"]},
+	"brick":          {"colour": [0.32, 0.09, 0.05], "roughness": 0.85, "ramps": ["terracotta", "rust", "red"]},
+	"roof_tiles":     {"colour": [0.30, 0.07, 0.04], "roughness": 0.7,  "ramps": ["rust", "terracotta"]},
+	"roof_slate":     {"colour": [0.07, 0.08, 0.10], "roughness": 0.6,  "ramps": ["slate", "bluegrey", "grey"]},
+	"wood":           {"colour": [0.20, 0.10, 0.04], "roughness": 0.8,  "ramps": ["brown", "earth", "sand"]},
+	"metal_dark":     {"colour": [0.05, 0.05, 0.06], "roughness": 0.45, "metallic": 0.7, "ramps": ["grey", "bluegrey"]},
+	"metal_bright":   {"colour": [0.55, 0.55, 0.56], "roughness": 0.3,  "metallic": 0.9, "ramps": ["grey", "bluegrey"]},
+	"glass":          {"colour": [0.08, 0.12, 0.17], "roughness": 0.08, "ramps": ["blue", "bluegrey", "slate"]},
+	"grass":          {"colour": [0.10, 0.20, 0.04], "roughness": 1.0,  "ramps": ["green", "olive", "teal_green"]},
+	"company_paint":  {"colour": [0.45, 0.45, 0.45], "roughness": 0.35, "ramp": "cc1"},
+	"company_paint2": {"colour": [0.45, 0.45, 0.45], "roughness": 0.35, "ramp": "cc2"},
+
+	"textured_wood_iron": {"ramps": ["brown", "earth", "sand", "grey", "bluegrey", "gold", "teal_green"]},
+	"textured":           {"ramps": ["grey", "bluegrey", "olive", "sand", "brown", "gold", "rust", "green", "teal_green", "earth", "terracotta", "slate", "purple", "blue", "red", "orange"]}
+}

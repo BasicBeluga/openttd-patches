@@ -13,9 +13,11 @@ which is an orthographic camera at 30 degrees elevation looking north, with ZPX 
 pixels for one tile of height. That camera is built here, and checked against the formula above.
 
 For each view the asset is turned by 90 degrees about its footprint centre (camera and sun stay put,
-as they do in game), and two images are written at RENDER_ZOOM times normal size:
+as they do in game), and these are written at RENDER_ZOOM times normal size:
 	view<N>_beauty.png  shaded RGBA
-	view<N>_id.png      each pixel's material, as a flat colour (see ID_COLOURS), for the post stage
+	view<N>_albedo.png  each surface's own colour, unlit (textures included), to pick palette ramps by
+	view<N>_id.png      each pixel's material, as a flat colour (see ID_COLOURS)
+	view<N>_shadow.png  (if the asset has ground_shadow) the shadow the asset casts on flat ground, as alpha
 plus meta.json describing where the tile's north corner landed in them.
 """
 
@@ -54,6 +56,51 @@ def setup_scene():
 	return scene
 
 
+def mesh_points(objs):
+	"""World-space vertices of every mesh in objs and their children."""
+	pts = []
+	stack = list(objs)
+	while stack:
+		o = stack.pop()
+		stack.extend(o.children)
+		if o.type == 'MESH':
+			mw = o.matrix_world
+			pts.extend(mw @ v.co for v in o.data.vertices)
+	return pts
+
+
+def fit_model(roots, fit, footprint):
+	"""Turn, scale and move imported geometry into the footprint: an empty parent does it, so the
+	model's own node hierarchy (and any animation in it) is left as it was.
+
+	fit: rotate_z (degrees), then height (tiles, for the whole model) or scale (tiles per model unit);
+	the result's bounding box is centred on the footprint and stood on z = 0."""
+	holder = bpy.data.objects.new('fit', None)
+	bpy.context.scene.collection.objects.link(holder)
+	for o in roots:
+		mw = o.matrix_world.copy()
+		o.parent = holder
+		o.matrix_world = mw
+	bpy.context.view_layer.update()
+	rot = Matrix.Rotation(math.radians(fit.get('rotate_z', 0)), 4, 'Z')
+	pts = [rot @ p for p in mesh_points([holder])]
+	lo = Vector([min(p[i] for p in pts) for i in range(3)])
+	hi = Vector([max(p[i] for p in pts) for i in range(3)])
+	if 'height' in fit:
+		s = fit['height'] / (hi.z - lo.z)
+	else:
+		s = fit.get('scale', 1.0)
+	centre = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z)) * s
+	move = Vector((footprint[0] / 2, footprint[1] / 2, 0)) - centre
+	holder.matrix_world = Matrix.Translation(move) @ Matrix.Scale(s, 4) @ rot
+	bpy.context.view_layer.update()
+	size = (hi - lo) * s
+	print(f'fit: scale {s:.5f}, size {size.x:.3f} x {size.y:.3f} x {size.z:.3f} tiles')
+	if size.x > footprint[0] + 1e-3 or size.y > footprint[1] + 1e-3:
+		print(f'warning: the model ({size.x:.2f} x {size.y:.2f}) overhangs its footprint {footprint}')
+	return [holder]
+
+
 def load_model(spec, base):
 	"""Build or import the asset's geometry into the scene; return its top-level objects."""
 	before = set(bpy.data.objects)
@@ -78,10 +125,16 @@ def load_model(spec, base):
 					bpy.context.scene.collection.objects.link(o)
 		else:
 			raise SystemExit(f'cannot import {path}')
+		# Importers leave lights and cameras of their own; this stage brings its own.
+		for o in [o for o in bpy.data.objects if o not in before and o.type in ('LIGHT', 'CAMERA')]:
+			bpy.data.objects.remove(o)
 	else:
 		raise SystemExit('model needs scene_script or file')
 	new = [o for o in bpy.data.objects if o not in before]
-	return [o for o in new if o.parent is None or o.parent not in new]
+	roots = [o for o in new if o.parent is None or o.parent not in new]
+	if 'fit' in model:
+		roots = fit_model(roots, model['fit'], spec.get('footprint', [1, 1]))
+	return roots
 
 
 def make_camera(scene, width, height, north, zoom):
@@ -136,10 +189,20 @@ def make_lights(scene, light):
 	bg.inputs['Color'].default_value = (*light.get('sky_colour', (1, 1, 1)), 1)
 	bg.inputs['Strength'].default_value = light['sky_strength']
 	scene.world = world
+	return sobj
+
+
+def principled(mat):
+	if not mat.use_nodes:
+		return None
+	return next((n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
 
 
 def apply_materials(spec):
-	"""Give each material in the spec its base colour; return {material name: id slot}."""
+	"""Give each material in the spec its settings; return {material name: id slot}.
+
+	A material with a colour gets it as a flat base colour; one without keeps what the model gave it
+	(an imported model's textures). emission: false turns off glow, e.g. a lamp's lit glass."""
 	slots = {}
 	for i, (name, m) in enumerate(spec['materials'].items()):
 		mat = bpy.data.materials.get(name)
@@ -149,31 +212,56 @@ def apply_materials(spec):
 		slots[name] = i
 		if 'colour' in m:
 			mat.use_nodes = True
-			bsdf = next(n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+		bsdf = principled(mat)
+		if bsdf is None:
+			continue
+		if 'colour' in m:
+			for link in list(bsdf.inputs['Base Color'].links):
+				mat.node_tree.links.remove(link)
 			bsdf.inputs['Base Color'].default_value = (*m['colour'], 1)
-			bsdf.inputs['Roughness'].default_value = m.get('roughness', 0.8)
-			bsdf.inputs['Metallic'].default_value = m.get('metallic', 0.0)
+		if 'roughness' in m:
+			bsdf.inputs['Roughness'].default_value = m['roughness']
+		if 'metallic' in m:
+			bsdf.inputs['Metallic'].default_value = m['metallic']
+		if m.get('emission', True) is False:
+			for name_ in ('Emission Strength',):
+				if name_ in bsdf.inputs:
+					bsdf.inputs[name_].default_value = 0.0
 	for mat in bpy.data.materials:
 		if mat.users and mat.name not in slots:
 			print(f'warning: material {mat.name} has no entry in the spec; it will be matched to the nearest colours')
 	return slots
 
 
-def id_materials(slots):
-	"""Swap every material for a flat emission of its id colour (unknown materials: white)."""
-	saved = {}
+def flat_materials(colour_of):
+	"""Swap every used material for an emission shader; colour_of(mat, nodes, links) returns the socket or
+	colour to emit."""
 	for mat in bpy.data.materials:
 		if not mat.users:
 			continue
-		saved[mat.name] = mat.node_tree.copy() if mat.use_nodes else None
+		was = principled(mat)
+		source = None
+		if was is not None:
+			src = was.inputs['Base Color']
+			source = src.links[0].from_socket if src.links else tuple(src.default_value)
 		mat.use_nodes = True
 		nt = mat.node_tree
-		nt.nodes.clear()
+		for n in [n for n in nt.nodes if n.type in ('OUTPUT_MATERIAL', 'BSDF_PRINCIPLED')]:
+			nt.nodes.remove(n)
 		em = nt.nodes.new('ShaderNodeEmission')
-		col = ID_COLOURS[slots[mat.name]] if mat.name in slots else (1, 1, 1)
-		em.inputs['Color'].default_value = (*col, 1)
 		out = nt.nodes.new('ShaderNodeOutputMaterial')
 		nt.links.new(em.outputs[0], out.inputs[0])
+		c = colour_of(mat, source)
+		if isinstance(c, tuple):
+			em.inputs['Color'].default_value = (*c[:3], 1)
+		else:
+			nt.links.new(c, em.inputs['Color'])
+
+
+def flat_render_settings(scene):
+	scene.world = None
+	scene.view_settings.view_transform = 'Standard'
+	scene.cycles.max_bounces = 0
 
 
 def main():
@@ -185,7 +273,7 @@ def main():
 	scene = setup_scene()
 	roots = load_model(spec, base)
 	slots = apply_materials(spec)
-	make_lights(scene, spec['lighting'])
+	sun = make_lights(scene, spec['lighting'])
 	scene.cycles.samples = spec.get('samples', 64)
 
 	fx, fy = spec.get('footprint', [1, 1])
@@ -195,38 +283,70 @@ def main():
 	for o in roots:
 		o.parent = pivot
 	z = RENDER_ZOOM
+	cal = spec.get('offset_calibration', [0, 0])
 	views = []
-	cam = None
 	for v in range(spec.get('views', 4)):
 		vx, vy = (fx, fy) if v % 2 == 0 else (fy, fx)
-		# Turn about the footprint centre; the turned footprint starts at the origin again.
-		pivot.matrix_world = Matrix.Translation((vx / 2, vy / 2, 0)) @ Matrix.Rotation(math.radians(90 * v), 4, 'Z') @ Matrix.Translation((-fx / 2, -fy / 2, 0))
 		top = math.ceil(ZPX * hmax) + 4             # room above the north corner, normal-zoom pixels
-		w1, h1 = 32 * (vx + vy), top + 16 * (vx + vy) + 2
-		north = (32 * vx * z, top * z)
-		if cam is not None:
-			bpy.data.objects.remove(cam)
-		cam = make_camera(scene, w1 * z, h1 * z, north, z)
-		scene.render.filepath = os.path.join(out, f'view{v}_beauty.png')
-		bpy.ops.render.render(write_still=True)
-		views.append({'view': v, 'footprint': [vx, vy], 'size': [w1 * z, h1 * z], 'north': list(north),
-			'beauty': f'view{v}_beauty.png', 'id': f'view{v}_id.png'})
+		side = 32 if spec.get('ground_shadow') else 0  # room each side for a shadow that leaves the tile
+		w1, h1 = 32 * (vx + vy) + 2 * side, top + 16 * (vx + vy) + 2 + side
+		# 'north' is where the tile's north corner is in the image, for sprite offsets; the camera puts it
+		# offset_calibration (normal-zoom pixels, fractions allowed) further on, because the game's pixel
+		# grid has the corner there: its flat tile is 64x31 pixels, not the 62x32 an exact projection gives.
+		north = [(32 * vx + side) * z, top * z]
+		views.append({'view': v, 'footprint': [vx, vy], 'size': [w1 * z, h1 * z], 'north': north,
+			'camera_north': [north[0] + cal[0] * z, north[1] + cal[1] * z]})
 
-	# Material id pass: same views, flat colours, one sample per pixel and no blur between pixels.
-	id_materials(slots)
-	scene.world = None
+	def render_views(suffix):
+		cam = None
+		for vi in views:
+			v = vi['view']
+			vx, vy = vi['footprint']
+			# Turn about the footprint centre; the turned footprint starts at the origin again.
+			pivot.matrix_world = Matrix.Translation((vx / 2, vy / 2, 0)) @ Matrix.Rotation(math.radians(90 * v), 4, 'Z') @ Matrix.Translation((-fx / 2, -fy / 2, 0))
+			if cam is not None:
+				bpy.data.objects.remove(cam)
+			cam = make_camera(scene, vi['size'][0], vi['size'][1], vi['camera_north'], z)
+			vi[suffix] = f'view{v}_{suffix}.png'
+			scene.render.filepath = os.path.join(out, vi[suffix])
+			bpy.ops.render.render(write_still=True)
+		bpy.data.objects.remove(cam)
+
+	render_views('beauty')
+
+	shadow = spec.get('ground_shadow')
+	if shadow:
+		# The asset's shadow on flat ground, alone: a shadow catcher under it, the asset itself hidden
+		# from the camera but still casting. Sky light off, so the shadow is the sun's.
+		bpy.ops.mesh.primitive_plane_add(size=max(fx, fy) * 6, location=(fx / 2, fy / 2, 0))
+		catcher = bpy.context.object
+		catcher.is_shadow_catcher = True
+		hidden = [o for o in bpy.data.objects if o.type == 'MESH' and o is not catcher]
+		for o in hidden:
+			o.visible_camera = False
+		# Drawn sprites keep shadows short, so the shadow's sun stands higher than the shading sun.
+		shadow_light = dict(spec['lighting'], sun_elevation=spec['shadow']['sun_elevation'])
+		bpy.data.objects.remove(sun)
+		sun = make_lights(scene, shadow_light)
+		scene.world.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.0
+		render_views('shadow')
+		bpy.data.objects.remove(catcher)
+		for o in hidden:
+			o.visible_camera = True
+
+	# Albedo: every surface's own colour, unlit, textures included.
+	flat_materials(lambda mat, source: source if source is not None else (0.5, 0.5, 0.5))
+	flat_render_settings(scene)
+	scene.cycles.samples = 16
+	render_views('albedo')
+
+	# Material id: flat colours, one sample per pixel and no blur between pixels.
+	flat_materials(lambda mat, source: tuple(ID_COLOURS[slots[mat.name]]) if mat.name in slots else (1.0, 1.0, 1.0))
 	scene.cycles.samples = 1
 	scene.cycles.pixel_filter_type = 'BOX'
 	scene.cycles.filter_width = 0.01
-	scene.view_settings.view_transform = 'Raw' if 'Raw' in [i.identifier for i in scene.view_settings.bl_rna.properties['view_transform'].enum_items] else 'Standard'
-	for vi in views:
-		v = vi['view']
-		vx, vy = vi['footprint']
-		pivot.matrix_world = Matrix.Translation((vx / 2, vy / 2, 0)) @ Matrix.Rotation(math.radians(90 * v), 4, 'Z') @ Matrix.Translation((-fx / 2, -fy / 2, 0))
-		bpy.data.objects.remove(cam)
-		cam = make_camera(scene, vi['size'][0], vi['size'][1], vi['north'], z)
-		scene.render.filepath = os.path.join(out, vi['id'])
-		bpy.ops.render.render(write_still=True)
+	scene.view_settings.view_transform = 'Raw'   # id colours written as they are, not display-encoded
+	render_views('id')
 
 	json.dump({'zoom': z, 'zpx': ZPX, 'views': views, 'id_colours': ID_COLOURS,
 		'slots': slots}, open(os.path.join(out, 'meta.json'), 'w'), indent=1)

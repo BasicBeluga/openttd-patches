@@ -1,6 +1,8 @@
 {
 	"_comment": "House style shared by every asset; an asset's own keys override these.",
 	"samples": 64,
+	"_offset_calibration": "Where the game's pixel grid puts a tile's north corner, relative to an exact projection, in normal-zoom pixels: its flat tile is 64x31, not 62x32. Measured by verify/alignment.py against OpenGFX's flat tile.",
+	"offset_calibration": [1, -0.5],
 	"lighting": {
 		"_comment": "Measured from OpenGFX: lit from the right of the screen, slightly from the front; the screen-left (south-west) faces are in shade.",
 		"sun_azimuth": 25,
@@ -11,9 +13,16 @@
 		"sky_colour": [0.85, 0.9, 1.0]
 	},
 	"shading": {
-		"_comment": "How a surface's light level (rendered brightness / its colour) maps onto its ramp, dark end to light end.",
+		"_comment": "How a company-coloured surface's light level (rendered brightness / its unlit colour) maps onto its ramp, dark end to light end; in 32bpp every such pixel uses entry cc_32bpp_entry, shaded by brightness.",
 		"shade_lo": 0.15,
 		"shade_hi": 1.25,
-		"outline_steps": 1
-	}
+		"outline_steps": 1,
+		"cc_32bpp_entry": 4
+	},
+	"shadow": {
+		"_comment": "Ground shadows, for assets with ground_shadow: true. Drawn in game with the transparent recolour, as OpenTTD's own shadows are: it darkens the ground by at most a quarter, in 8bpp and 32bpp alike.",
+		"sun_elevation": 62,
+		"cutoff_8bpp": 0.4
+	},
+	"ground_shadow": false
 }

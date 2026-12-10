@@ -42,6 +42,22 @@ RAMPS = {
 	'cc2':        list(range(0x50, 0x58)),  # second company colour (2CC)
 }
 
+def _run(start):
+	return list(range(start, start + 8))
+
+
+# What the game recolours C6-CD to, for each of the 16 company colours (the base set's recolour sprites
+# 775-790; these are OpenGFX's, sprites/base/base-0775-recolor.pnml, GPL v2). Dark to light.
+COMPANY_COLOUR_RAMPS = {
+	'dark_blue': _run(0xC6), 'pale_green': _run(0x60), 'pink': _run(0x2A), 'yellow': _run(0x3E),
+	'red': [0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xA4, 0xA5, 0xA6], 'light_blue': _run(0x9A),
+	'green': [0x52, 0x53, 0x54, 0x55, 0xCE, 0xCF, 0xD0, 0xD1], 'dark_green': _run(0x58), 'blue': _run(0x92),
+	'cream': _run(0x72), 'mauve': _run(0x80), 'purple': _run(0x88),
+	'orange': [0x40, 0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0x27], 'brown': _run(0x20), 'grey': _run(0x04),
+	'white': _run(0x08),
+}
+
+
 # Indices a static (not recoloured) surface may use when it has no ramp: everything but the specials.
 _EXCLUDED = {0} | set(range(0xC6, 0xCE)) | set(range(0x50, 0x58)) | set(range(0xD7, 0xFF))
 FREE_INDICES = np.array([i for i in range(256) if i not in _EXCLUDED])
@@ -57,7 +73,7 @@ def luminance(rgb):
 	return srgb_to_linear(rgb) @ np.array([0.2126, 0.7152, 0.0722])
 
 
-def _lab(rgb):
+def lab(rgb):
 	lin = srgb_to_linear(rgb)
 	m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
 	xyz = lin @ m.T / np.array([0.9505, 1.0, 1.089])
@@ -66,25 +82,13 @@ def _lab(rgb):
 
 
 PAL_LUM = luminance(PALETTE / 255.0)
-_PAL_LAB = _lab(PALETTE / 255.0)
+_PAL_LAB = lab(PALETTE / 255.0)
 
 
-def ramp_index(ramp, lum, steps_darker=None):
-	"""Palette indices for luminances (any shape), each the ramp entry closest in perceived lightness.
-
-	steps_darker (same shape, ints) moves a pixel that many entries down the ramp, clamped: used to
-	darken outlines the way drawn sprites do."""
-	idx = np.array(RAMPS[ramp])
-	# Compare in L* (cube root), so a ramp's dark end is not starved of pixels.
-	rl = np.cbrt(PAL_LUM[idx])
-	pos = np.abs(np.cbrt(np.asarray(lum))[..., None] - rl).argmin(-1)
-	if steps_darker is not None:
-		pos = np.clip(pos - steps_darker, 0, len(idx) - 1)
-	return idx[pos]
 
 
 def nearest_index(rgb):
 	"""Palette indices for sRGB colours (0..1, shape ...x3), nearest in Lab among the free indices."""
-	lab = _lab(np.asarray(rgb))
-	d = ((lab[..., None, :] - _PAL_LAB[FREE_INDICES]) ** 2).sum(-1)
+	lab_ = lab(np.asarray(rgb))
+	d = ((lab_[..., None, :] - _PAL_LAB[FREE_INDICES]) ** 2).sum(-1)
 	return FREE_INDICES[d.argmin(-1)]

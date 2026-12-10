@@ -16,8 +16,9 @@ docs/source/*
 !/mqtt-test/newgrf/README.md
 /mqtt-test/.map*.cfg
 /grf-pipeline/out
-/grf-pipeline/assets/*/.merged.json
+/grf-pipeline/**/.merged.json
 /grf-pipeline/verify/out
 /grf-pipeline/verify/newgrf
 /grf-pipeline/verify/crash-*
-/grf-pipeline/**/__pycache__
+__pycache__/
+/grf-pipeline/verify/opengfx

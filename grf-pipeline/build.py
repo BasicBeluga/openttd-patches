@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Build a NewGRF from 3D assets.
 
-	grf-pipeline/build.py [--skip-render] [asset dir ...]     (default: every dir in assets/)
+	grf-pipeline/build.py [--force] [--skip-render] [asset dir ...]     (default: every dir in assets/)
 
-For each asset: merge pipeline/defaults.json under its asset.json, render it in Blender
-(pipeline/render.py), turn the renders into sprites (pipeline/post.py); then write one NML file for all
+For each asset: merge pipeline/defaults.json under its asset.json and fill in material presets from
+pipeline/materials.json; render it in Blender (pipeline/render.py) unless the renders for exactly these
+inputs are already there; turn the renders into sprites (pipeline/post.py). Then write one NML file for all
 the assets and compile it with nmlc. Output goes to grf-pipeline/out/: renders/, gfx/, pipeline.nml,
 lang/ and pipeline.grf.
 """
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -34,13 +36,10 @@ grf {{
 
 NML_OBJECT = '''
 /* {name}: {nviews} views, 8bpp at normal zoom, 32bpp (with company-colour mask) at 1x, 2x and 4x zoom. */
-spriteset (ss_{id}, "gfx/{f8}") {{
-{s8}
-}}
-{alts}
+{spritesets}
 spritelayout sl_{id} {{
 	ground {{ sprite: GROUNDSPRITE_NORMAL; }}
-	building {{
+{shadow_child}	building {{
 		sprite: ss_{id}(view);
 		recolour_mode: RECOLOUR_REMAP;
 		palette: PALETTE_USE_DEFAULT;
@@ -69,15 +68,45 @@ item (FEAT_OBJECTS, obj_{id}) {{
 }}
 '''
 
+# A ground child sprite (before any building sprite) is drawn on the tile's ground at its north corner.
+# The transparent recolour darkens the ground under it, as the game's own shadows do.
+NML_SHADOW_CHILD = '''	childsprite {{
+		sprite: ss_{id}_shadow(view);
+		recolour_mode: RECOLOUR_TRANSPARENT;
+		palette: PALETTE_TRANSPARENT;
+	}}
+'''
+
 
 def merged_spec(asset_dir):
 	spec = json.load(open(os.path.join(HERE, 'pipeline', 'defaults.json')))
 	own = json.load(open(os.path.join(asset_dir, 'asset.json')))
 	for k, v in own.items():
 		spec[k] = {**spec[k], **v} if isinstance(v, dict) and isinstance(spec.get(k), dict) else v
+	presets = json.load(open(os.path.join(HERE, 'pipeline', 'materials.json')))
+	for name, m in spec['materials'].items():
+		if 'preset' in m:
+			if m['preset'] not in presets:
+				sys.exit(f'{asset_dir}: material {name}: no preset {m["preset"]} in pipeline/materials.json')
+			base = {k: v for k, v in presets[m['preset']].items() if not k.startswith('_')}
+			spec['materials'][name] = {**base, **m}
 	path = os.path.join(asset_dir, '.merged.json')   # next to the asset, so its paths resolve
 	json.dump(spec, open(path, 'w'), indent=1)
 	return spec, path
+
+
+def render_key(spec, asset_dir):
+	"""A hash of everything the renders depend on: the spec (less the parts only later stages read), the
+	model's files, the render stage itself and Blender's version."""
+	h = hashlib.sha256()
+	h.update(json.dumps({k: v for k, v in spec.items() if k not in ('object', 'name', 'shading')}, sort_keys=True).encode())
+	model = spec['model']
+	for f in [model.get('file'), model.get('scene_script')]:
+		if f:
+			h.update(open(os.path.join(asset_dir, f), 'rb').read())
+	h.update(open(os.path.join(HERE, 'pipeline', 'render.py'), 'rb').read())
+	h.update(subprocess.run([BLENDER, '--version'], capture_output=True, text=True).stdout.split('\n')[0].encode())
+	return h.hexdigest()
 
 
 def run(cmd, **kw):
@@ -85,24 +114,36 @@ def run(cmd, **kw):
 	r = subprocess.run(cmd, capture_output=True, text=True, **kw)
 	if r.returncode != 0 or 'Traceback' in r.stdout + r.stderr:
 		sys.exit(f'{cmd[0]} failed:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
+	for line in r.stdout.splitlines():
+		if line.startswith(('warning', 'fit:')):
+			print('  ', line)
 	return r.stdout
 
 
-def sprite_line(s, extra=''):
-	return f'\t[{s["x"]}, {s["y"]}, {s["w"]}, {s["h"]}, {s["xofs"]}, {s["yofs"]}{extra}]'
+def sprite_line(s):
+	return f'\t[{s["x"]}, {s["y"]}, {s["w"]}, {s["h"]}, {s["xofs"]}, {s["yofs"]}]'
+
+
+def spriteset(name, sp, kind8, kind32, masked):
+	out = [f'spriteset ({name}, "gfx/{sp["files"][kind8 + "_1"]}") {{']
+	out += [sprite_line(s) for s in sp['sprites'][kind8 + '_1']] + ['}']
+	for z, level in sorted(((int(k), v) for k, v in sp['zooms'].items()), reverse=True):
+		mask = f', "gfx/{sp["files"][f"mask_{z}"]}"' if masked else ''
+		out.append(f'alternative_sprites ({name}, {level}, BIT_DEPTH_32BPP, "gfx/{sp["files"][f"{kind32}_{z}"]}"{mask}) {{')
+		out += [sprite_line(s) for s in sp['sprites'][f'{kind32}_{z}']] + ['}']
+	return '\n'.join(out)
 
 
 def nml_for(spec, sp):
 	ob = spec['object']
 	fx, fy = spec['footprint']
-	alts = []
-	for z, level in sorted(((int(k), v) for k, v in sp['zooms'].items()), reverse=True):
-		lines = '\n'.join(sprite_line(s) for s in sp['sprites'][f'32bpp_{z}'])
-		alts.append(f'alternative_sprites (ss_{spec["id"]}, {level}, BIT_DEPTH_32BPP, "gfx/{sp["files"][f"32bpp_{z}"]}", "gfx/{sp["files"][f"mask_{z}"]}") {{\n{lines}\n}}')
+	sets = [spriteset(f'ss_{spec["id"]}', sp, '8bpp', '32bpp', True)]
+	if sp.get('shadow'):
+		sets.append(spriteset(f'ss_{spec["id"]}_shadow', sp, 'shadow8', 'shadow32', False))
 	return NML_OBJECT.format(
 		name=spec['name'], id=spec['id'], id_up=spec['id'].upper(), nviews=spec['views'],
-		f8=sp['files']['8bpp_1'], s8='\n'.join(sprite_line(s) for s in sp['sprites']['8bpp_1']),
-		alts='\n'.join(alts), xext=16 * fx, yext=16 * fy, zext=min(255, int(16 * spec['max_height'] * 1.6)),
+		spritesets='\n'.join(sets), shadow_child=NML_SHADOW_CHILD.format(id=spec['id']) if sp.get('shadow') else '',
+		xext=16 * fx, yext=16 * fy, zext=min(255, int(16 * spec['max_height'] * 1.6)),
 		cls=ob['class'], fx=fx, fy=fy, bcost=ob['build_cost_multiplier'], rcost=ob['remove_cost_multiplier'],
 		year=ob['introduction_year'], height=ob['height'])
 
@@ -110,7 +151,8 @@ def nml_for(spec, sp):
 def main():
 	ap = argparse.ArgumentParser()
 	ap.add_argument('assets', nargs='*')
-	ap.add_argument('--skip-render', action='store_true', help='reuse out/renders (for tuning the post stage)')
+	ap.add_argument('--skip-render', action='store_true', help='reuse out/renders whatever changed')
+	ap.add_argument('--force', action='store_true', help='render even if the renders are up to date')
 	args = ap.parse_args()
 	assets = args.assets or sorted(d for d in glob.glob(os.path.join(HERE, 'assets', '*')) if os.path.isdir(d))
 	os.makedirs(os.path.join(OUT, 'gfx'), exist_ok=True)
@@ -118,16 +160,24 @@ def main():
 	lang = ['##grflangid 0x01',
 		'STR_GRF_NAME :3D pipeline spike',
 		'STR_GRF_DESC :Objects rendered from 3D models by grf-pipeline (Blender, Cycles), in 8bpp and 32bpp.']
-	classes = {}
 	for adir in assets:
+		adir = os.path.abspath(adir)
 		spec, spath = merged_spec(adir)
-		rdir = os.path.join(OUT, 'renders', spec['id'])
-		if not args.skip_render:
-			run([BLENDER, '-b', '--factory-startup', '--python', os.path.join(HERE, 'pipeline', 'render.py'), '--', spath, rdir])
-		run([sys.executable, os.path.join(HERE, 'pipeline', 'post.py'), spath, rdir, os.path.join(OUT, 'gfx')])
-		sp = json.load(open(os.path.join(OUT, 'gfx', f'{spec["id"]}_sprites.json')))
 		if spec['feature'] != 'object':
 			sys.exit(f'{spec["id"]}: only objects are supported so far')
+		rdir = os.path.join(OUT, 'renders', spec['id'])
+		key = render_key(spec, adir)
+		key_file = os.path.join(rdir, 'render_key')
+		fresh = os.path.exists(key_file) and open(key_file).read() == key and os.path.exists(os.path.join(rdir, 'meta.json'))
+		if args.skip_render or (fresh and not args.force):
+			print(f'{spec["id"]}: renders up to date' if fresh else f'{spec["id"]}: reusing renders (--skip-render)')
+		else:
+			if os.path.isdir(rdir):
+				shutil.rmtree(rdir)
+			run([BLENDER, '-b', '--factory-startup', '--python', os.path.join(HERE, 'pipeline', 'render.py'), '--', spath, rdir])
+			open(key_file, 'w').write(key)
+		run([sys.executable, os.path.join(HERE, 'pipeline', 'post.py'), spath, rdir, os.path.join(OUT, 'gfx')])
+		sp = json.load(open(os.path.join(OUT, 'gfx', f'{spec["id"]}_sprites.json')))
 		nml.append(nml_for(spec, sp))
 		lang.append(f'STR_CLASS_{spec["id"].upper()} :{spec["object"]["class_name"]}')
 		lang.append(f'STR_NAME_{spec["id"].upper()} :{spec["name"]}')
@@ -135,7 +185,7 @@ def main():
 	os.makedirs(os.path.join(OUT, 'lang'), exist_ok=True)
 	open(os.path.join(OUT, 'lang', 'english.lng'), 'w').write('\n'.join(lang) + '\n')
 	nmlc = shutil.which('nmlc') or sys.exit('nmlc not found: pip install nml')
-	print(run([nmlc, '-c', '--grf', 'pipeline.grf', 'pipeline.nml'], cwd=OUT))
+	run([nmlc, '-c', '--grf', 'pipeline.grf', 'pipeline.nml'], cwd=OUT)
 	print('GRF', os.path.join(OUT, 'pipeline.grf'))
 
 
