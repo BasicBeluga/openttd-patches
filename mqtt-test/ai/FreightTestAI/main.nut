@@ -19,6 +19,7 @@ const MAX_RAW_LINKS = 6;   // links from industries we do not deliver to
 const MAX_LINKS = 14;       // the rest are left for chain steps
 const MIN_DIST = 20;
 const MAX_DIST = 70;
+const MAX_CHAIN_DIST = 160; // a chain step may go this far when nothing accepts its cargo within MAX_DIST
 const START_TRUCKS = 2;
 const MAX_TRUCKS = 10;
 const DAY = 74;
@@ -299,14 +300,17 @@ function FreightTestAI::Candidates()
 	return out;
 }
 
-/* Accepting industries for cargo from src, best first: closest to 45 tiles, preferring ones that produce something. */
-function FreightTestAI::Destinations(src, cargo)
+/*
+ * Accepting industries for cargo from src, MIN_DIST to max_dist tiles away, best first: closest to 45 tiles,
+ * preferring ones whose output industries accept.
+ */
+function FreightTestAI::Destinations(src, cargo, max_dist)
 {
 	local loc = AIIndustry.GetLocation(src);
 	local list = AIIndustryList_CargoAccepting(cargo);
 	list.RemoveItem(src);
 	list.Valuate(AIIndustry.GetDistanceManhattanToTile, loc);
-	list.KeepBetweenValue(MIN_DIST - 1, MAX_DIST + 1);
+	list.KeepBetweenValue(MIN_DIST - 1, max_dist + 1);
 	local out = [];
 	foreach (i, dist in list) {
 		if (AIIndustry.IsCargoAccepted(i, cargo) != AIIndustry.CAS_ACCEPTED) continue;
@@ -323,7 +327,10 @@ function FreightTestAI::BuildNextLink()
 	foreach (cand in this.Candidates()) {
 		local engine = this.PickTruck(cand.cargo);
 		if (engine == null) continue; // no truck for this cargo: needs a vehicle set
-		foreach (dst in this.Destinations(cand.src, cand.cargo)) {
+		local dests = this.Destinations(cand.src, cand.cargo, MAX_DIST);
+		/* In sets like FIRS a chain's next industry is often far away (one blast furnace on the map): go further for it. */
+		if (dests.len() == 0 && cand.depth > 1) dests = this.Destinations(cand.src, cand.cargo, MAX_CHAIN_DIST);
+		foreach (dst in dests) {
 			this.tried[cand.src + ":" + dst.dst + ":" + cand.cargo] <- true;
 			if (this.BuildLink(cand.src, dst.dst, cand.cargo, engine, cand.depth)) return true;
 			if (AICompany.GetBankBalance(AICompany.COMPANY_SELF) < 15000) return false;
@@ -347,7 +354,7 @@ function FreightTestAI::BuildLink(src, dst, cargo, engine, depth)
 	local path = null;
 	this.built = {};
 	for (local attempt = 0; attempt < 6 && path == null; attempt++) {
-		path = this.FindPath(a.front, b.front, 150000);
+		path = this.FindPath(a.front, b.front, 60000 + 2500 * AIMap.DistanceManhattan(a.front, b.front));
 		if (path == null) { AILog.Info(name + ": no road path"); break; }
 		if (!this.BuildPath(path)) path = null;
 	}

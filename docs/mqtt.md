@@ -257,6 +257,11 @@ class MqttEcho extends GSController {
   piles up. Industries it delivers to become its preferred pickups once they produce (a chain step);
   for raw cargo it prefers cargos that feed a chain (taken from the industry types) and destinations
   that produce something industries accept. At most 6 links start from raw producers; up to 14 in all.
+  A chain step whose cargo nothing accepts within 70 tiles may go up to 160 tiles: in FIRS a chain's next
+  industry is often far away (a 512x512 Steeltown map has one blast furnace). On that map
+  (`CFG=steeltown.cfg MAP_BITS=9 FREIGHT_AI=2`) the two companies run coal to a coke oven, coke to the blast
+  furnace, pig iron to a basic oxygen furnace and its billets and slab to the mills, and scrap to an electric
+  arc furnace; on the 256x256 map the steel industries are mostly out of reach of each other.
   Default road vehicles can be refitted to NewGRF cargos of their cargo class (bulk, liquid, piece goods),
   so it needs no vehicle set; at start it logs the freight cargos and marks those with no truck.
 - `game/MqttEcho`: the echo GameScript above.
