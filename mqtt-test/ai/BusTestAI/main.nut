@@ -135,21 +135,33 @@ function BusTestAI::Start()
 	}
 
 	this.MakeOrdersNonStop();
-	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 
 	while (true) {
 		try {
+			/* Borrow to build, then repay down to a reserve: a full loan kept for years costs more interest than
+			   these lines earn, and the company goes bankrupt (taking its stops, and other companies' lines using
+			   them, with it). */
+			AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 			this.engine = this.PickEngine();
 			if (this.engine != null && this.lines.len() < 12 && AICompany.GetBankBalance(AICompany.COMPANY_SELF) > 15000) {
 				this.ServeNewTown();
 			}
 			this.GrowLines();
 			this.KeepLinesGrouped();
+			this.Repay();
 		} catch (e) {
 			AILog.Error("Loop error: " + e);
 		}
 		this.Sleep(74 * 3);
 	}
+}
+
+/* Repay the loan down to a bank balance of 20000. */
+function BusTestAI::Repay()
+{
+	local step = AICompany.GetLoanInterval();
+	local spare = (AICompany.GetBankBalance(AICompany.COMPANY_SELF) - 20000) / step * step;
+	if (spare > 0) AICompany.SetLoanAmount(max(0, AICompany.GetLoanAmount() - spare));
 }
 
 function BusTestAI::PickEngine()
