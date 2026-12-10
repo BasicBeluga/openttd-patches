@@ -174,6 +174,16 @@ months at once), a tooltip per tile, and a table of the busiest tiles. Maps over
 side are drawn in cells of several tiles. `analyze.py` prints per month the counting time and the
 average number of vehicles moving, waiting and loading, and the busiest tiles of the last month.
 
+`world.html` shows the same data on the 3D map ("Vehicle heatmap" in its side panel): the map is
+greyed and darkened, and each tile with vehicles is coloured by how many stood there, with the same
+filters, month slider and scale. It is drawn by the shader from one texture of a texel per tile
+(maps over 4096 tiles a side get a texel per block of tiles), so it covers every level of detail
+without rebuilding meshes. The texture's smaller mip levels keep the busiest texel of each block
+instead of the average, so a busy road stays visible from far away. Hovering a tile adds how many
+vehicles stood there and how much of that time they were moving, waiting or loading. It reads
+`vehicles/heatmap` live or every month in a recorded log, and starts with the overlay on once there
+is data (`world.html?heat=0` starts with it off).
+
 ## Industries: `industry/monthly`
 
 Read from the industries themselves, so it works the same with the default industries and with
