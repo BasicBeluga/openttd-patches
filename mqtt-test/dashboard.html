@@ -148,6 +148,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
     <div class="tile"><div class="label">Vehicles</div><div class="value" id="k-vehicles">–</div></div>
     <div class="tile"><div class="label">Total company money</div><div class="value" id="k-money">–</div></div>
     <div class="tile"><div class="label">Commands seen</div><div class="value" id="k-cmds">–</div></div>
+    <div class="tile" title="Fees all companies paid each other this year for using another company's infrastructure"><div class="label">Infrastructure sharing</div><div class="value" id="k-sharing">–</div><div class="label" id="k-sharing-sub"></div></div>
   </section>
 
   <section class="grid">
@@ -246,7 +247,7 @@ function handle(topic, payload) {
         const prev = state.companies.get(c.company) || {};
         state.companies.set(c.company, { ...prev, name: c.name, is_ai: c.is_ai, removed: false });
       }
-      state.snapshots.push({ label: state.date, year: j.year, month: j.month, companies: j.companies });
+      state.snapshots.push({ label: state.date, year: j.year, month: j.month, sharing: j.infrastructure_sharing || null, companies: j.companies });
       if (state.snapshots.length > SNAP_MAX) state.snapshots.shift();
       break;
     }
@@ -456,8 +457,10 @@ function table() {
   $('table-sub').textContent = `Latest monthly snapshot: ${last.label}`;
   const veh = c => Object.values(c.vehicles).reduce((a, b) => a + b, 0);
   const st = c => Object.values(c.stations).reduce((a, b) => a + b, 0);
-  $('table').innerHTML = `<table><thead><tr><th>Company</th><th>Money</th><th>Loan</th><th>Profit this year</th><th>Income last quarter</th><th>Company value</th><th>Vehicles</th><th>Stations</th></tr></thead><tbody>` +
-    last.companies.map(c => `<tr><td><i class="swatch" style="background:${colorVar(c.company)}"></i> ${esc(c.name)}${c.is_ai ? ' <span class="muted">AI</span>' : ''}</td><td>${full(c.money)}</td><td>${full(c.loan)}</td><td>${full(c.profit_ytd)}</td><td>${full(c.last_quarter ? c.last_quarter.income : 0)}</td><td>${full(c.company_value)}</td><td>${veh(c)}</td><td>${st(c)}</td></tr>`).join('') +
+  /* sharing_ytd is missing from logs recorded before it was added */
+  const shr = (c, k) => c.sharing_ytd ? full(c.sharing_ytd[k]) : '–';
+  $('table').innerHTML = `<table><thead><tr><th>Company</th><th>Money</th><th>Loan</th><th>Profit this year</th><th>Income last quarter</th><th>Company value</th><th title="Infrastructure sharing fees paid to other companies this year">Sharing paid</th><th title="Infrastructure sharing fees received from other companies this year">Sharing received</th><th>Vehicles</th><th>Stations</th></tr></thead><tbody>` +
+    last.companies.map(c => `<tr><td><i class="swatch" style="background:${colorVar(c.company)}"></i> ${esc(c.name)}${c.is_ai ? ' <span class="muted">AI</span>' : ''}</td><td>${full(c.money)}</td><td>${full(c.loan)}</td><td>${full(c.profit_ytd)}</td><td>${full(c.last_quarter ? c.last_quarter.income : 0)}</td><td>${full(c.company_value)}</td><td>${shr(c, 'paid')}</td><td>${shr(c, 'received')}</td><td>${veh(c)}</td><td>${st(c)}</td></tr>`).join('') +
     `</tbody></table>`;
 }
 
@@ -474,6 +477,18 @@ function kpis() {
   $('k-vehicles').textContent = last ? full(last.companies.reduce((a, c) => a + Object.values(c.vehicles).reduce((x, y) => x + y, 0), 0)) : '–';
   $('k-money').textContent = last ? compact(last.companies.reduce((a, c) => a + c.money, 0)) : '–';
   $('k-cmds').textContent = state.cmdTotal ? full(state.cmdTotal) : '–';
+  sharingKpi(last);
+}
+
+function sharingKpi(last) {
+  const val = $('k-sharing'), sub = $('k-sharing-sub');
+  if (!last || !last.sharing) { val.textContent = '–'; sub.textContent = last ? 'Not in this log' : ''; return; }
+  const on = Object.entries(last.sharing).filter(([, v]) => v).map(([k]) => k[0].toUpperCase() + k.slice(1));
+  if (!on.length) { val.textContent = 'Off'; sub.textContent = 'No sharing enabled'; return; }
+  /* Fees move between companies, so total paid and total received should match; show the amount that changed hands */
+  const paid = last.companies.reduce((a, c) => a + (c.sharing_ytd ? c.sharing_ytd.paid : 0), 0);
+  val.textContent = compact(paid);
+  sub.textContent = `Paid this year · ${on.join(', ')}`;
 }
 
 /* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
