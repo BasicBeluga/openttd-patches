@@ -373,7 +373,30 @@ interchange as one ringed symbol), links at 45° steps in roughly their real dir
 evenly spaced (rail two steps, bus one), lines sharing a link side by side, and rail drawn
 thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
 goes, as a matrix of planned monthly flow from each origin to each destination, or a
-geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
+geographic map drawn as in the game's isometric view, with tables of its links and stations.
+A company filter (on the routes table and the network card) narrows the routes and networks to
+one company's, and a line picker steps through that company's lines (or everyone's) with ◀ ▶.
+The picked line, a route selected in the routes table, or a line clicked on the subway map or its
+legend is highlighted: on the subway map it is drawn on top and everything else fades; on the
+geographic map the view zooms to it ("Show whole network" zooms back out) and it is drawn as a
+glowing road with a lane each way, its colour shading along the round trip, its stops numbered
+in order, and its vehicles on it where they are, from vehicle events: since its last arrival a
+vehicle is a ring at that stop, since its last departure a dot (with a tail showing its heading)
+partway to the next stop, by the time since it left over the leg's usual time (median of the
+last trips seen on that leg, else cargodist's average travel time, else the timetable), held
+short of the stop when overdue; hovering one gives these figures. Live, dots move on between
+messages at the server's measured tick rate (for up to 3 s without news); a replay shows the
+last recorded moment. Without vehicle events the vehicles are pulses evenly spaced along the
+route, one round trip taking 0.15 s per game day of cargodist's average travel times (3 to 15 s).
+The course is straight from stop to stop, since the bridge does not send the track's path.
+With vehicle events the subway map shows every line's vehicles the same way, each on its own
+line's course (a rail line's way back to its first stop retraces its stops), faded with their
+line when another line is highlighted; hovering one gives its figures and clicking it
+highlights its line. "Download SVG" leaves the vehicles out.
+The geographic map shows them too: the highlighted route's on its road as above, every other
+route's as smaller dots in its company's colour on the link for their direction of travel
+(faded when outside the highlight or the selected company). Motion
+stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
