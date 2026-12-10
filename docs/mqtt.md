@@ -253,7 +253,10 @@ The course is straight from stop to stop, since the bridge does not send the tra
 With vehicle events the subway map shows every line's vehicles the same way, each on its own
 line's course (a rail line's way back to its first stop retraces its stops), faded with their
 line when another line is highlighted; hovering one gives its figures and clicking it
-highlights its line. "Download SVG" leaves the vehicles out. Motion
+highlights its line. "Download SVG" leaves the vehicles out.
+The geographic map shows them too: the highlighted route's on its road as above, every other
+route's as smaller dots in its company's colour on the link for their direction of travel
+(faded when outside the highlight or the selected company). Motion
 stops when the system asks for reduced motion. In the flow matrix its stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.

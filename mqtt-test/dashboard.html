@@ -826,6 +826,7 @@ const lineKind = (type, c) => type === 'train' ? 'Rail' : type === 'road' ? (c &
 function hlRoute() { return ui.hl === null || !state.fleet ? null : state.fleet.routes.find(r => r.route === ui.hl) || null; }
 /* Highlight a route on the network map (null: none); it also becomes the route inspected above. */
 function pickLine(route) {
+  $('tip').style.display = 'none'; /* the map is redrawn under the pointer, so its mouseleave never comes */
   ui.hl = route;
   if (route !== null) { ui.route = route; ui.cnFollow = true; }
   const r = hlRoute();
@@ -1058,6 +1059,7 @@ function geoMap(c, g) {
   const track = F.route ? vehicleTrack(c, F.route) : null;
   $('cn-legend').innerHTML = SAT.map(([, col, label]) => `<span><i class="lk" style="border-color:${col}"></i>${label}</span>`).join('') +
     '<span>Line width: capacity · circle: cargo waiting, in the owner\'s colour · drawn as in the game\'s view</span>' +
+    (state.vev.size ? '<span>Small dots: vehicles where they are, on the link for their direction (a ring while loading at a stop); hover one for details, click it to highlight its line.</span>' : '') +
     (run ? '<span>Glowing: the highlighted route, stops numbered in order, a lane each way; straight lines between stops, since the bridge does not send the track\'s course.</span>' +
       (track ? `<span>Dots: its vehicles where they are${replaying || !clock.rate ? ` at the last event recorded (${esc(fmtDate(tickDate(state.lastTick)))})` : ', moving on between messages at the server\'s speed'}: ` +
           'a ring at a stop while loading, a dot partway to the next stop by the time since it left over the usual time for that leg' +
@@ -1134,12 +1136,41 @@ function geoMap(c, g) {
     out += `<rect x="${(px(x) - w / 2).toFixed(1)}" y="${(py(x) - 8).toFixed(1)}" width="${w}" height="16" rx="8" fill="var(--text-primary)"/>` +
       `<text x="${px(x).toFixed(1)}" y="${(py(x) + 4).toFixed(1)}" text-anchor="middle" style="fill:var(--surface-1);font-weight:700">${label}</text>`;
   }
-  if (track && course) {
-    out += `<defs>${vehDefs(course.uid, W, H)}</defs><g class="geo-veh">` + track.vehicles.map((v, i) => vehGlyph(course.uid, colorVar(F.route.company), i)).join('') + '</g>';
+  /* Vehicles of every route in this network, where they are: the highlighted route's on its road, the rest on the
+     link for their direction of travel (each direction is drawn on its own side), in their company's colour. */
+  const vitems = [];
+  if (track && course) for (const v of track.vehicles) vitems.push({ v, track, rs, route: F.route.route, company: F.route.company, main: true, at: t => vehicleAt(v, track, course.lanes, t) });
+  if (state.fleet) for (const r of state.fleet.routes) {
+    if ((F.route && r.route === F.route.route) || r.stops.length < 2 || !r.stops.every(s2 => shownIds.has(s2.station))) continue;
+    const tr = vehicleTrack(c, r);
+    if (!tr) continue;
+    const n = r.stops.length;
+    const leg = i => {
+      const a = st.get(r.stops[i].station), b = st.get(r.stops[(i + 1) % n].station);
+      let ax = px(a), ay = py(a), bx = px(b), by = py(b);
+      const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
+      return [[ax + nx * 5, ay + ny * 5], [bx + nx * 5, by + ny * 5]];
+    };
+    for (const v of tr.vehicles) vitems.push({ v, track: tr, rs: r.stops, route: r.route, company: r.company, at: t => {
+      if (v.kind === 'a') { const x = st.get(r.stops[v.i].station); return { x: px(x), y: py(x), deg: 0, at: true }; }
+      const lg = tr.legs[v.i], over = (t - v.tick) / lg.t, f = Math.max(0, Math.min(0.97, over));
+      return { ...polyAt(leg(v.i), f), at: false, f, over };
+    } });
   }
+  const vuid = course ? course.uid : `gv${Math.floor(Math.random() * 1e9)}`;
+  /* Others go under the highlighted route's vehicles; with a focus, those outside it fade. */
+  vitems.sort((a, b) => !!a.main - !!b.main);
+  if (vitems.length) out += `<defs>${vehDefs(vuid, W, H)}</defs><g class="geo-veh">` +
+    vitems.map((it, i) => vehGlyph(vuid, colorVar(it.company), i, it.main || !F.active || F.line({ route: it.route, company: it.company }) && !F.route ? 1 : 0.3, it.main ? 1 : 0.6)).join('') + '</g>';
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" style="overflow:hidden" role="img" aria-label="Map of the network${zoom ? ', zoomed to the highlighted line' : ''}; the tables below list its links and stations">${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
   const svg = host.querySelector('svg');
-  if (track && course) startVehicles(svg.querySelector('.geo-veh'), track.vehicles.map(v => ({ v, track, rs, route: F.route.route, at: t => vehicleAt(v, track, course.lanes, t) })), hits);
+  if (vitems.length) startVehicles(svg.querySelector('.geo-veh'), vitems, hits);
+  svg.querySelector('.hit').addEventListener('click', ev => {
+    const rc = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
+    const v = hits.filter(h => h.kind === 'v').map(h => ({ h, d: Math.hypot(h.x - mx, h.y - my) })).sort((a, b) => a.d - b.d)[0];
+    if (v && v.d < 10) pickLine(v.h.route); /* clicking a vehicle highlights its line */
+  });
   svg.querySelector('.hit').addEventListener('mousemove', ev => {
     const rc = svg.getBoundingClientRect();
     const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
