@@ -126,6 +126,18 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
 .dbar i.pos { background: var(--series-1); } .dbar i.neg { background: var(--series-8); }
 .dbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
 .bv { font-variant-numeric: tabular-nums; }
+.linebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 4px 0 10px; }
+.linebar .seg, #rt-company { flex-wrap: wrap; max-width: 100%; }
+.linebar .seg button, #rt-company button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.stepper { display: inline-flex; align-items: center; gap: 4px; }
+.stepper select { font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); max-width: min(420px, 60vw); }
+.stepper button { padding: 4px 10px; }
+.lineinfo { font-size: 12px; color: var(--text-secondary); }
+.legend button.lg { all: unset; cursor: pointer; display: inline-block; border-radius: 4px; padding: 1px 4px; }
+.legend button.lg:hover { background: color-mix(in srgb, var(--series-1) 8%, transparent); }
+.legend button.lg:focus-visible { outline: 2px solid var(--series-1); }
+.legend button.lg[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; background: color-mix(in srgb, var(--series-1) 14%, transparent); }
+.legend button.lg.dim { opacity: 0.45; }
 </style>
 </head>
 <body>
@@ -155,7 +167,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
     <div class="card"><h2>Vehicles</h2><p class="sub">All vehicle types per company</p><div class="legend" id="lg-vehicles"></div><div id="ch-vehicles"></div></div>
     <div class="card"><h2>Income, last quarter</h2><p class="sub">Income of the most recently completed quarter</p><div class="legend" id="lg-income"></div><div id="ch-income"></div></div>
     <div class="card"><h2>Commands by type</h2><p class="sub">Top 10 of every command sent for execution (<code>out/cmd</code>)</p><div id="ch-cmds"></div></div>
-    <div class="card wide"><h2>Routes</h2><p class="sub">Each shared order list is a route. Profit is the sum over its vehicles; lifetime profit and load are JGRPP figures (load: average occupancy on departure, from order occupancy). Select a route to inspect it.</p><div id="routes" class="tablewrap"></div></div>
+    <div class="card wide"><div class="rdhead"><div><h2>Routes</h2><p class="sub">Each shared order list is a route. Profit is the sum over its vehicles; lifetime profit and load are JGRPP figures (load: average occupancy on departure, from order occupancy). Select a route to inspect it and highlight it on the network map.</p></div><div class="seg" id="rt-company" role="group" aria-label="Company"></div></div><div id="routes" class="tablewrap"></div></div>
     <div class="card wide" id="route-detail" hidden>
       <div class="rdhead"><div><h2 id="rd-title"></h2><p class="sub" id="rd-sub"></p></div><div class="seg" id="rd-window" role="group" aria-label="Time window"></div></div>
       <h3>String diagram</h3><p class="sub">Time runs left to right; each line is one vehicle moving between stops (flat = dwelling at a stop). Hover a line for details.</p>
@@ -173,6 +185,7 @@ td.barcol, th.barcol { text-align: left; min-width: 120px; }
       <div id="cn-nets" class="tablewrap scrollbox"></div>
       <div id="cn-detail">
         <div class="rdhead"><div><h3 id="cn-title"></h3><p class="sub" id="cn-dsub"></p></div><div class="seg" id="cn-view" role="group" aria-label="View"></div></div>
+        <div class="linebar" id="cn-lines"></div>
         <div class="legend" id="cn-legend"></div>
         <div id="cn-main"></div>
         <div class="split">
@@ -478,7 +491,7 @@ function kpis() {
 
 /* ---------- routes: string diagrams and profitability (needs fleet/monthly, vehicle/arrive, vehicle/depart) ---------- */
 const DAY_WINDOWS = [30, 90, 180];
-const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'subway', hoverSeg: null, hoverEdge: null };
+const ui = { route: null, windowDays: 30, sort: 'profit_last_year', sortDir: -1, hoverV: null, showPlan: true, cargo: null, hoverLink: null, cnGraph: null, cnFollow: true, cnView: 'subway', hoverSeg: null, hoverEdge: null, company: null, hl: null };
 
 function addVehicleEvent(kind, j) {
   if (j.route < 0) return;
@@ -555,8 +568,11 @@ const fmtDays = t => t < 0 ? '–' : (t / tpd()).toFixed(1) + ' d';
 
 function routesTable() {
   const host = $('routes');
-  const rows = routeRows();
-  if (!rows.length) { host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>, at each month start)…</div>'; return rows; }
+  companySeg($('rt-company'));
+  const all = routeRows();
+  if (!all.length) { host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>, at each month start)…</div>'; return all; }
+  const rows = all.filter(x => ui.company === null || x.r.company === ui.company);
+  if (!rows.length) { host.innerHTML = `<div class="empty">${esc(companyName(ui.company))} runs no routes.</div>`; return rows; }
   rows.sort((a, b) => ui.sortDir * ((typeof a[ui.sort] === 'string') ? a[ui.sort].localeCompare(b[ui.sort]) : a[ui.sort] - b[ui.sort]));
   if (ui.route === null || !rows.some(x => x.r.route === ui.route)) {
     const withEvents = rows.find(x => state.vev.has(x.r.route));
@@ -577,7 +593,7 @@ function routesTable() {
     renderRoutes();
   }));
   host.querySelectorAll('tbody tr').forEach(tr => {
-    const pick = () => { ui.route = +tr.dataset.r; ui.cnFollow = true; renderRoutes(); cargoNetwork(); };
+    const pick = () => pickLine(+tr.dataset.r);
     tr.addEventListener('click', pick);
     tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
   });
@@ -773,6 +789,82 @@ function renderRoutes() {
 }
 
 
+/* ---------- lines: company filter and the highlighted route ---------- */
+/* A line's name: first stop – last stop, or "first – second loop" for a road loop. */
+const lineLabel = (names, rail) => `${names[0]} – ${names.length === 2 || rail ? names[names.length - 1] : names[1] + ' loop'}`;
+const lineKind = (type, c) => type === 'train' ? 'Rail' : type === 'road' ? (c && c.label === 'PASS' ? 'Bus' : 'Road') : type === 'ship' ? 'Ship' : type === 'aircraft' ? 'Air' : 'Line';
+function hlRoute() { return ui.hl === null || !state.fleet ? null : state.fleet.routes.find(r => r.route === ui.hl) || null; }
+/* Highlight a route on the network map (null: none); it also becomes the route inspected above. */
+function pickLine(route) {
+  ui.hl = route;
+  if (route !== null) { ui.route = route; ui.cnFollow = true; }
+  const r = hlRoute();
+  if (r && ui.company !== null && r.company !== ui.company) ui.company = r.company; /* follow the line to its company */
+  renderRoutes(); cargoNetwork();
+}
+function setCompany(co) {
+  ui.company = co;
+  const r = hlRoute();
+  if (r && co !== null && r.company !== co) ui.hl = null;
+  renderRoutes(); cargoNetwork();
+}
+/* All / one button per company running routes; shared by the routes table and the network map. */
+function companySeg(el) {
+  const ids = state.fleet ? [...new Set(state.fleet.routes.map(r => r.company))].sort((a, b) => a - b) : [];
+  if (ui.company !== null && !ids.includes(ui.company)) ui.company = null;
+  el.hidden = ids.length < 2;
+  el.innerHTML = el.hidden ? '' : `<button data-co="" aria-pressed="${ui.company === null}">All</button>` +
+    ids.map(id => `<button data-co="${id}" aria-pressed="${ui.company === id}"><i class="swatch" style="background:${colorVar(id)}"></i>${esc(companyName(id))}</button>`).join('');
+  el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => setCompany(b.dataset.co === '' ? null : +b.dataset.co)));
+}
+/* Routes the selected cargo's link graph covers (every stop a station in it): the lines the map can show. */
+function mapLines(c) {
+  if (!state.fleet) return [];
+  const graphOf = new Map(c.stations.map(s => [s.station, s.link_graph]));
+  const type = new Map(), count = new Map(), profit = new Map();
+  for (const v of state.fleet.vehicles) {
+    if (!type.has(v.route)) type.set(v.route, v.type);
+    count.set(v.route, (count.get(v.route) || 0) + 1);
+    profit.set(v.route, (profit.get(v.route) || 0) + v.profit_last_year);
+  }
+  return state.fleet.routes.filter(r => r.stops.length >= 2 && r.stops.every(s => graphOf.has(s.station))).map(r => ({
+    route: r.route, company: r.company, graph: graphOf.get(r.stops[0].station), stops: r.stops.length,
+    kind: lineKind(type.get(r.route), c), rail: type.get(r.route) === 'train',
+    label: lineLabel(r.stops.map(s => s.name), type.get(r.route) === 'train'),
+    vehicles: count.get(r.route) || 0, profit: profit.get(r.route) || 0,
+  })).sort((a, b) => a.company - b.company || b.rail - a.rail || a.graph - b.graph || a.label.localeCompare(b.label));
+}
+/* Company buttons and a stepper through that company's lines (or everyone's). */
+function lineBar(c) {
+  const host = $('cn-lines');
+  const lines = mapLines(c).filter(l => ui.company === null || l.company === ui.company);
+  const i = lines.findIndex(l => l.route === ui.hl), cur = i >= 0 ? lines[i] : null;
+  const who = ui.company === null ? 'every company\'s' : esc(companyName(ui.company)) + '\'s';
+  const opt = l => `<option value="${l.route}"${l.route === ui.hl ? ' selected' : ''}>${esc((ui.company === null ? companyName(l.company) + ': ' : '') + l.kind + ' · ' + l.label)}</option>`;
+  const dis = lines.length ? '' : ' disabled';
+  host.innerHTML = '<div class="seg" id="cn-company" role="group" aria-label="Company"></div>' +
+    `<span class="stepper"><button id="cn-prev" aria-label="Previous line" title="Previous line"${dis}>◀</button>` +
+    `<select id="cn-line" aria-label="Highlight a line"${dis}><option value="">${lines.length ? `Highlight a line… (${lines.length})` : 'No lines'}</option>${lines.map(opt).join('')}</select>` +
+    `<button id="cn-next" aria-label="Next line" title="Next line"${dis}>▶</button>${cur ? '<button id="cn-clear">Clear</button>' : ''}</span>` +
+    `<span class="lineinfo">${cur ? `Line ${i + 1} of ${lines.length} · ${cur.vehicles} vehicles · ${cur.stops} stops · profit last year <span class="${cur.profit < 0 ? 'neg' : ''}">${full(cur.profit)}</span>`
+      : lines.length ? `Step through ${who} lines with ◀ ▶, or click a line on the map; the map moves to each line's network.` : ''}</span>`;
+  companySeg($('cn-company'));
+  const step = d => pickLine(lines[cur ? (i + d + lines.length) % lines.length : (d > 0 ? 0 : lines.length - 1)].route);
+  if (!lines.length) return;
+  $('cn-prev').addEventListener('click', () => step(-1));
+  $('cn-next').addEventListener('click', () => step(1));
+  $('cn-line').addEventListener('change', ev => pickLine(ev.target.value === '' ? null : +ev.target.value));
+  if (cur) $('cn-clear').addEventListener('click', () => pickLine(null));
+}
+/* What the maps emphasise: the highlighted route if it is in network g, else the selected company's lines, else everything. */
+function mapFocus(g) {
+  const r = hlRoute();
+  const ids = new Set(g.stations.map(s => s.station));
+  if (r && r.stops.every(s => ids.has(s.station))) return { route: r, line: l => l.route === r.route, owner: () => false, active: true };
+  if (ui.company !== null) return { route: null, line: l => l.company === ui.company, owner: o => o === ui.company, active: true };
+  return { route: null, line: () => true, owner: () => true, active: false };
+}
+
 /* ---------- cargodist ---------- */
 /* Link saturation (monthly usage / capacity), as in the game's link graph overlay: low, busy, saturated. */
 const SAT = [[0.5, 'var(--good)', 'under 50% used'], [0.8, 'var(--warning)', '50–80%'], [Infinity, 'var(--critical)', 'over 80%']];
@@ -856,7 +948,9 @@ function cargoNetwork() {
   const cd = state.cargo;
   $('cn-cargo').innerHTML = cd.cargos.map(x => `<button data-c="${x.cargo}" aria-pressed="${x.cargo === c.cargo}">${esc(x.name)}</button>`).join('');
   $('cn-cargo').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { ui.cargo = +b.dataset.c; cargoNetwork(); renderRoutes(); }));
-  const nets = networks(c);
+  const lineCos = new Map();
+  for (const l of mapLines(c)) { if (!lineCos.has(l.graph)) lineCos.set(l.graph, new Set()); lineCos.get(l.graph).add(l.company); }
+  const nets = networks(c).filter(n => ui.company === null || n.owners.includes(ui.company) || (lineCos.get(n.id) || new Set()).has(ui.company));
   if (ui.cnFollow) { const rg = routeGraph(c); if (rg !== null) ui.cnGraph = rg; }
   if (!nets.some(n => n.id === ui.cnGraph)) ui.cnGraph = nets.length ? nets[0].id : null;
   $('cn-sub').textContent = `${c.name}: ${c.distribution} distribution · ${nets.length} connected networks · ${c.stations.length} stations · ${cd.date || ''}. ` +
@@ -872,8 +966,10 @@ function cargoNetwork() {
     tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
   });
 
+  if (!nets.length) $('cn-nets').innerHTML = `<div class="empty">${esc(companyName(ui.company))} has no ${esc(c.name.toLowerCase())} network.</div>`;
   const g = nets.find(n => n.id === ui.cnGraph);
-  if (!g) { $('cn-detail').hidden = true; return; }
+  lineBar(c);
+  if (!g) { $('cn-title').textContent = ''; $('cn-dsub').textContent = ''; $('cn-view').innerHTML = ''; $('cn-legend').innerHTML = ''; $('cn-main').innerHTML = ''; $('cn-links').innerHTML = ''; $('cn-stations').innerHTML = ''; return; }
   $('cn-title').textContent = g.name;
   $('cn-dsub').textContent = `${g.stations.length} stations · ${g.links.length} links` + (ui.cnFollow && routeGraph(c) === g.id ? ' · the selected route\'s network' : '');
   $('cn-view').innerHTML = [['subway', 'Subway map'], ['matrix', 'Where cargo goes'], ['map', 'Geographic']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${ui.cnView === k}">${l}</button>`).join('');
@@ -904,11 +1000,13 @@ function flowMatrix(c, g) {
   let max = 0;
   for (const row of od.values()) for (const v of row.values()) max = Math.max(max, v);
   const colTot = new Map();
-  let html = '<table class="mx"><thead><tr><th class="rh">From \\ to</th>' + sts.map(x => `<th title="${esc(x.name)}">${esc(x.name)}</th>`).join('') + '<th>Total</th></tr></thead><tbody>';
+  const F = mapFocus(g), onR = new Set(F.route ? F.route.stops.map(s => s.station) : []);
+  const mark = x => onR.has(x.station) ? ` style="color:var(--text-primary);font-weight:700;box-shadow:inset 0 -3px ${colorVar(F.route.company)}"` : '';
+  let html = '<table class="mx"><thead><tr><th class="rh">From \\ to</th>' + sts.map(x => `<th title="${esc(x.name)}"${mark(x)}>${esc(x.name)}</th>`).join('') + '<th>Total</th></tr></thead><tbody>';
   for (const o of sts) {
     const row = od.get(o.station) || new Map();
     let tot = 0;
-    html += `<tr><th class="rh">${esc(o.name)}</th>` + sts.map(d => {
+    html += `<tr><th class="rh"${mark(o)}>${esc(o.name)}</th>` + sts.map(d => {
       const v = row.get(d.station) || 0;
       tot += v; colTot.set(d.station, (colTot.get(d.station) || 0) + v);
       if (d.station === o.station && v < 0.5) return '<td style="color:var(--text-secondary)">–</td>';
@@ -924,7 +1022,8 @@ function flowMatrix(c, g) {
 function geoMap(c, g) {
   const host = $('cn-main');
   $('cn-legend').innerHTML = SAT.map(([, col, label]) => `<span><i class="lk" style="border-color:${col}"></i>${label}</span>`).join('') +
-    '<span>Line width: capacity · circle: cargo waiting, in the owner\'s colour · drawn as in the game\'s view</span>';
+    '<span>Line width: capacity · circle: cargo waiting, in the owner\'s colour · drawn as in the game\'s view</span>' +
+    (mapFocus(g).route ? '<span>Dashed: the highlighted route, numbered in stop order</span>' : '');
   const st = new Map(c.stations.map(x => [x.station, x]));
   const shown = g.stations, shownIds = new Set(shown.map(x => x.station));
   const iso = x => ({ X: (x.y - x.x), Y: (x.x + x.y) / 2 });
@@ -939,6 +1038,11 @@ function geoMap(c, g) {
   const px = x => ox + (P.get(x.station).X - x0) * k, py = x => 20 + (P.get(x.station).Y - y0) * k;
   const maxCap = Math.max(1, ...g.links.map(l => l.capacity));
   const maxWait = Math.max(1, ...shown.map(x => x.waiting));
+  const F = mapFocus(g);
+  /* Links the highlighted route runs over, in order: each stop to the next, the last back to the first. */
+  const rs = F.route ? F.route.stops : [];
+  const onRoute = new Set(rs.map((s, i) => `${s.station}>${rs[(i + 1) % rs.length].station}`));
+  const linkOn = l => F.route ? onRoute.has(`${l.from}>${l.to}`) : F.owner(st.get(l.from).owner) || F.owner(st.get(l.to).owner);
   let out = '';
   const hits = [];
   for (const l of g.links) {
@@ -948,8 +1052,14 @@ function geoMap(c, g) {
     const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
     ax += nx * 5; ay += ny * 5; bx += nx * 5; by += ny * 5; /* each direction on its own side */
     const f = l.capacity ? l.usage / l.capacity : 0, sel = ui.hoverLink === l;
-    out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${satColor(f)}" stroke-width="${(2 + 6 * Math.sqrt(l.capacity / maxCap)) * (sel ? 1.5 : 1)}" stroke-linecap="round" opacity="${ui.hoverLink && !sel ? 0.4 : 0.9}"/>`;
+    out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${satColor(f)}" stroke-width="${(2 + 6 * Math.sqrt(l.capacity / maxCap)) * (sel ? 1.5 : 1)}" stroke-linecap="round" opacity="${(ui.hoverLink && !sel ? 0.4 : 0.9) * (F.active && !linkOn(l) ? 0.2 : 1)}"/>`;
     hits.push({ kind: 'l', l, ax, ay, bx, by });
+  }
+  /* The highlighted route: its course through the stops in order, over a halo, in its company's colour. */
+  if (F.route) {
+    const pts = rs.concat([rs[0]]).map(s => st.get(s.station)).map(x => `${px(x).toFixed(1)},${py(x).toFixed(1)}`).join(' ');
+    out += `<polyline points="${pts}" fill="none" stroke="var(--surface-1)" stroke-width="9" stroke-linejoin="round" stroke-linecap="round" opacity="0.9"/>` +
+      `<polyline points="${pts}" fill="none" stroke="${colorVar(F.route.company)}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="10 5"/>`;
   }
   /* Labels: try right, left, above, below; skip one that would overlap (the tooltip still names it). */
   const boxes = [];
@@ -967,10 +1077,19 @@ function geoMap(c, g) {
       break;
     }
   }
+  const order = new Map();
+  rs.forEach((s, i) => order.set(s.station, (order.has(s.station) ? order.get(s.station) + ',' : '') + (i + 1)));
   for (const x of shown) {
     const r = 4 + 12 * Math.sqrt(x.waiting / maxWait);
-    out += `<circle cx="${px(x).toFixed(1)}" cy="${py(x).toFixed(1)}" r="${r.toFixed(1)}" fill="${colorVar(x.owner)}" fill-opacity="0.85" stroke="var(--surface-1)" stroke-width="1"/>`;
+    const dim = F.active && !(F.route ? order.has(x.station) : F.owner(x.owner));
+    out += `<circle cx="${px(x).toFixed(1)}" cy="${py(x).toFixed(1)}" r="${r.toFixed(1)}" fill="${colorVar(x.owner)}" fill-opacity="${dim ? 0.2 : 0.85}" stroke="var(--surface-1)" stroke-width="1"/>`;
     hits.push({ kind: 's', s: x, x: px(x), y: py(x), r });
+  }
+  /* Stop numbers along the highlighted route, so its order can be read off the map. */
+  for (const [sid, label] of order) {
+    const x = st.get(sid), w = 8 + 6 * label.length;
+    out += `<rect x="${(px(x) - w / 2).toFixed(1)}" y="${(py(x) - 8).toFixed(1)}" width="${w}" height="16" rx="8" fill="var(--text-primary)"/>` +
+      `<text x="${px(x).toFixed(1)}" y="${(py(x) + 4).toFixed(1)}" text-anchor="middle" style="fill:var(--surface-1);font-weight:700">${label}</text>`;
   }
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Map of the network; the tables below list its links and stations">${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
   const svg = host.querySelector('svg');
@@ -1131,7 +1250,10 @@ function roundedD(pts, r) {
 
 function subwayMap(c, g) {
   const host = $('cn-main');
+  if (!state.fleet) { $('cn-legend').innerHTML = ''; host.innerHTML = '<div class="empty">Waiting for a fleet snapshot (<code>fleet/monthly</code>) to know the routes.</div>'; return; }
   const L = subwayLayout(c, g);
+  const F = mapFocus(g);
+  const on = l => F.line(l), onAt = n => [...L.linesAt.get(n)].some(on);
   if (!L.lines.length) { $('cn-legend').innerHTML = ''; host.innerHTML = '<div class="empty">No routes run entirely within this network.</div>'; return; }
   const U = 84, WR = 6, WB = 3.5, GAP = 2;
   const width = l => l.rail ? WR : WB;
@@ -1144,6 +1266,7 @@ function subwayMap(c, g) {
   const P = p => [ox + (p[0] - minX) * U, padY + (p[1] - minY) * U];
   let out = '';
   const segs = []; /* for label placement and hovering */
+  const top = []; /* the highlighted line, drawn last over a halo */
   /* Lines: per link, side by side when several share it, bus feeders under rail. */
   const drawn = [...L.edges].sort((a, b) => Math.min(...a.lines.map(l => l.rail ? 0 : 1)) - Math.min(...b.lines.map(l => l.rail ? 0 : 1))).reverse();
   for (const e of drawn) {
@@ -1155,10 +1278,15 @@ function subwayMap(c, g) {
     for (const l of ls) {
       const off = at + width(l) / 2;
       at += width(l) + GAP;
-      out += `<path d="${roundedD(offsetPath(pts, off), 26)}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${ui.hoverEdge && !sel ? 0.35 : 1}"/>`;
+      const d = roundedD(offsetPath(pts, off), 26);
+      if (F.route && on(l)) { top.push([d, l]); continue; }
+      const op = (F.active && !on(l) ? 0.15 : 1) * (ui.hoverEdge && !sel ? 0.35 : 1);
+      out += `<path d="${d}" fill="none" stroke="${l.colour}" stroke-width="${width(l)}" stroke-linecap="round" stroke-linejoin="round" opacity="${op}"/>`;
     }
     for (let i = 0; i + 1 < pts.length; i++) segs.push({ e, a: pts[i], b: pts[i + 1] });
   }
+  for (const [d, l] of top) out += `<path d="${d}" fill="none" stroke="var(--surface-1)" stroke-width="${width(l) + 8}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  for (const [d, l] of top) out += `<path d="${d}" fill="none" stroke="${l.colour}" stroke-width="${width(l) * 1.5}" stroke-linecap="round" stroke-linejoin="round"/>`;
   /* Stations: an interchange (two or more lines) is one white disc ringed in ink; a stop is a small tick-ring in its line's colour. */
   const boxes = [];
   const stationR = new Map();
@@ -1169,9 +1297,10 @@ function subwayMap(c, g) {
     const maxW = Math.max(...L.edges.filter(e => e.a === n || e.b === n).map(e => e.lines.reduce((a, l) => a + width(l), 0) + GAP * (e.lines.length - 1)));
     const r = inter ? Math.max(8, maxW / 2 + 4) : Math.max(5, maxW / 2 + 2);
     stationR.set(n, r);
+    const dim = F.active && !onAt(n) ? ' opacity="0.3"' : '';
     out += inter
-      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="3"/>`
-      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="${ls[0].colour}" stroke-width="3"/>`;
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="3"${dim}/>`
+      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="var(--surface-1)" stroke="${ls[0].colour}" stroke-width="3"${dim}/>`;
     boxes.push({ x0: x - r, x1: x + r, y0: y - r, y1: y + r });
   }
   /* Labels: of eight spots round the station, the first that crosses no line or other label. */
@@ -1196,15 +1325,15 @@ function subwayMap(c, g) {
       if (!bad) break;
     }
     boxes.push(best.b);
-    out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}">${esc(s.name)}</text>`;
+    out += `<text x="${best.tx.toFixed(1)}" y="${best.ty.toFixed(1)}" text-anchor="${best.anchor}" style="fill:var(--text-primary);font-size:${inter ? 13 : 12}px;font-weight:${inter ? 700 : 500}"${F.active && !onAt(n) ? ' opacity="0.35"' : ''}>${esc(s.name)}</text>`;
   }
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Subway-style map of the network: ${L.lines.length} lines, ${L.nodes.length} stations; the tables below list its links and stations">` +
     `<rect width="${W}" height="${H}" fill="var(--surface-1)"/>${out}<rect class="hit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/></svg>`;
 
   const owner = l => companyName(l.company);
-  const lineName = l => `${l.names[0]} – ${l.names.length === 2 || l.rail ? l.names[l.names.length - 1] : l.names[1] + ' loop'}`;
-  $('cn-legend').innerHTML = L.lines.map(l => `<span><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${l.rail ? 'Rail' : 'Bus'}: ${esc(lineName(l))} <span style="color:var(--text-secondary)">(${esc(owner(l))})</span></span>`).join('') +
+  $('cn-legend').innerHTML = L.lines.map(l => `<button class="lg${F.active && !on(l) ? ' dim' : ''}" data-r="${l.route}" aria-pressed="${ui.hl === l.route}" title="${ui.hl === l.route ? 'Stop highlighting' : 'Highlight this line'}"><i class="lk" style="border-color:${l.colour};border-top-width:${l.rail ? 5 : 3}px"></i>${lineKind(l.rail ? 'train' : 'road', c)}: ${esc(lineLabel(l.names, l.rail))}&nbsp;<span style="color:var(--text-secondary)">(${esc(owner(l))})</span></button>`).join('') +
     `<span><button id="cn-svg">Download SVG</button></span>`;
+  $('cn-legend').querySelectorAll('button.lg').forEach(b => b.addEventListener('click', () => pickLine(ui.hl === +b.dataset.r ? null : +b.dataset.r)));
   $('cn-svg').addEventListener('click', () => {
     const svg = host.querySelector('svg').cloneNode(true);
     svg.querySelector('.hit').remove();
@@ -1222,7 +1351,7 @@ function subwayMap(c, g) {
   });
 
   const svg = host.querySelector('svg');
-  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+  const hitAt = ev => {
     const rc = svg.getBoundingClientRect();
     const mx = (ev.clientX - rc.left) * (W / rc.width), my = (ev.clientY - rc.top) * (H / rc.height);
     let near = null;
@@ -1234,8 +1363,20 @@ function subwayMap(c, g) {
       const d = Math.hypot(sg.a[0] + u * dx - mx, sg.a[1] + u * dy - my);
       if (d < 10 && (!ne || d < ne.d)) ne = { d, e: sg.e };
     }
-    const he = ne ? ne.e : null;
+    return { near, he: ne ? ne.e : null };
+  };
+  /* Clicking a link or station highlights a line there; clicking again moves on to the next line through it. */
+  svg.querySelector('.hit').addEventListener('click', ev => {
+    const { near, he } = hitAt(ev);
+    const ls = (near ? [...L.linesAt.get(near.n)] : he ? he.lines : []).sort((a, b) => a.index - b.index);
+    if (!ls.length) { if (ui.hl !== null) pickLine(null); return; }
+    const i = ls.findIndex(l => l.route === ui.hl);
+    pickLine(i === ls.length - 1 && ls.length === 1 ? null : ls[(i + 1) % ls.length].route);
+  });
+  svg.querySelector('.hit').addEventListener('mousemove', ev => {
+    const { near, he } = hitAt(ev);
     if (he !== ui.hoverEdge) { ui.hoverEdge = he; subwayMap(c, g); }
+    host.querySelector('.hit').style.cursor = near || he ? 'pointer' : '';
     const row = (k, v) => `<div class="r"><span class="n">${k}</span><span class="v">${v}</span></div>`;
     if (near) { $('tip').innerHTML = stationTip(L.st.get(near.n), row) + row('Lines', L.linesAt.get(near.n).size); showTip(ev); return; }
     if (he) {

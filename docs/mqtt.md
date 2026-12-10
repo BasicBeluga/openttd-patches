@@ -234,7 +234,13 @@ interchange as one ringed symbol), links at 45° steps in roughly their real dir
 evenly spaced (rail two steps, bus one), lines sharing a link side by side, and rail drawn
 thicker than bus; "Download SVG" saves it as a standalone file. It can also show where cargo
 goes, as a matrix of planned monthly flow from each origin to each destination, or a
-geographic map drawn as in the game's isometric view, with tables of its links and stations. Further:
+geographic map drawn as in the game's isometric view, with tables of its links and stations.
+A company filter (on the routes table and the network card) narrows the routes and networks to
+one company's, and a line picker steps through that company's lines (or everyone's) with ◀ ▶.
+The picked line, a route selected in the routes table, or a line clicked on the subway map or its
+legend is highlighted: on the subway map it is drawn on top and everything else fades; on the
+geographic map its course is dashed through its stops, numbered in order; in the flow matrix its
+stations are marked. The map follows the line to its network, and the route detail shows it. Further:
 charts of money, vehicles and last-quarter income per company over time; command counts
 by type; a table of the latest monthly snapshot; and an event feed with filters.
 Charts are plain SVG, follow light and dark mode, and have hover tooltips.
