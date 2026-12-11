@@ -1,0 +1,125 @@
+name: GitHub Pages
+
+# Builds the browser (Emscripten) version of the game and publishes it to GitHub Pages,
+# together with the MQTT dashboard from mqtt-test/.
+#
+#   https://<owner>.github.io/<repo>/            the game
+#   https://<owner>.github.io/<repo>/dashboard/  the MQTT dashboard (live broker or "Load mqtt.log")
+#
+# One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+
+on:
+  push:
+    branches:
+    - jgrpp
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only one deployment at a time; a newer push replaces a queued one, but a running deploy finishes.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+
+    runs-on: ubuntu-latest
+    container:
+      # Keep in step with .github/workflows/ci-emscripten.yml, preview-build.yml
+      # and os/emscripten/Dockerfile.
+      image: emscripten/emsdk:6.0.1
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Fix dubious ownership
+      run: |
+        git config --global --add safe.directory ${GITHUB_WORKSPACE}
+
+    - name: Setup cache
+      uses: actions/cache@v6
+      with:
+        path: /emsdk/upstream/emscripten/cache
+        key: 6.0.1-${{ runner.os }}
+
+    - name: Add liblzma support
+      run: |
+        cp ${GITHUB_WORKSPACE}/os/emscripten/ports/liblzma.py /emsdk/upstream/emscripten/tools/ports/contrib/
+
+    - name: Build (host tools)
+      run: |
+        mkdir build-host
+        cd build-host
+
+        echo "::group::CMake"
+        cmake .. -DOPTION_TOOLS_ONLY=ON
+        echo "::endgroup::"
+
+        echo "::group::Build"
+        echo "Running on $(nproc) cores"
+        cmake --build . -j $(nproc) --target tools
+        echo "::endgroup::"
+
+    - name: Install GCC problem matcher
+      uses: ammaraskar/gcc-problem-matcher@master
+
+    - name: Build
+      run: |
+        mkdir build
+        cd build
+
+        echo "::group::CMake"
+        emcmake cmake .. \
+          -DHOST_BINARY_DIR=../build-host \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DOPTION_USE_ASSERTS=OFF \
+          # EOF
+        echo "::endgroup::"
+
+        echo "::group::Build"
+        echo "Running on $(nproc) cores"
+        cmake --build . -j $(nproc) --target openttd
+        echo "::endgroup::"
+
+    - name: Assemble site
+      run: |
+        mkdir -p _site/dashboard
+
+        # The game. The generated page loads openttd.js/.wasm/.data by name, so it can be renamed.
+        cp build/openttd.html _site/index.html
+        cp build/openttd.js build/openttd.wasm build/openttd.data _site/
+
+        # The MQTT dashboard and the files it loads.
+        cp mqtt-test/dashboard.html _site/dashboard/index.html
+        cp mqtt-test/world.html mqtt-test/house_models.js _site/dashboard/
+
+        # Serve files as they are (no Jekyll processing).
+        touch _site/.nojekyll
+
+        ls -la _site _site/dashboard
+
+    - name: Upload Pages artifact
+      uses: actions/upload-pages-artifact@v4
+      with:
+        path: _site
+
+  deploy:
+    name: Deploy
+    needs: build
+
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+    - name: Deploy to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@v4
