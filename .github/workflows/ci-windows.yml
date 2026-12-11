@@ -42,7 +42,7 @@ jobs:
         echo "::endgroup::"
 
         echo "::group::Unpack OpenGFX"
-        unzip opengfx-all.zip
+        7z x -y opengfx-all.zip  # the runner images no longer have unzip in bash
         echo "::endgroup::"
 
         rm -f opengfx-all.zip
