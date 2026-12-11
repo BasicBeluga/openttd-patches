@@ -1,0 +1,22 @@
+{
+	"id": "suzanne",
+	"name": "Suzanne Monument",
+	"feature": "object",
+	"model": {"scene_script": "scene.py"},
+	"footprint": [1, 1],
+	"max_height": 0.8,
+	"views": 4,
+	"ground_shadow": true,
+	"materials": {
+		"Statue": {"preset": "company_paint"},
+		"Stone":  {"preset": "stone"}
+	},
+	"object": {
+		"class": "3DPL",
+		"class_name": "3D pipeline",
+		"build_cost_multiplier": 4,
+		"remove_cost_multiplier": 2,
+		"height": 3,
+		"introduction_year": 1900
+	}
+}

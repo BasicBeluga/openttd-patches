@@ -1,0 +1,21 @@
+{
+	"id": "lantern",
+	"name": "Old Street Lantern",
+	"feature": "object",
+	"model": {"file": "Lantern.glb", "fit": {"rotate_z": 0, "height": 0.62}},
+	"footprint": [1, 1],
+	"max_height": 0.7,
+	"views": 4,
+	"ground_shadow": true,
+	"materials": {
+		"LanternPost_Mat": {"preset": "textured_wood_iron", "glow": "fire"}
+	},
+	"object": {
+		"class": "3DPL",
+		"class_name": "3D pipeline",
+		"build_cost_multiplier": 2,
+		"remove_cost_multiplier": 1,
+		"height": 3,
+		"introduction_year": 1850
+	}
+}

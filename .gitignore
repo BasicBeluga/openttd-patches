@@ -15,4 +15,10 @@ docs/source/*
 !/mqtt-test/newgrf/firs.grf
 !/mqtt-test/newgrf/README.md
 /mqtt-test/.map*.cfg
-/mqtt-test/models/__pycache__
+/grf-pipeline/out
+/grf-pipeline/**/.merged.json
+/grf-pipeline/verify/out
+/grf-pipeline/verify/newgrf
+/grf-pipeline/verify/crash-*
+__pycache__/
+/grf-pipeline/verify/opengfx

@@ -1,0 +1,79 @@
+name: GitHub Pages
+
+# Publishes the OpenTTD Sloppanel (mqtt-test/dashboard.html) to GitHub Pages, replaying the
+# recorded test run in mqtt-test/preview/data.json.
+#
+#   https://<owner>.github.io/<repo>/
+#
+# One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+# To show another run, replace mqtt-test/preview/data.json with preview_data.py's .json output.
+
+on:
+  push:
+    branches:
+    - jgrpp
+    paths:
+    - mqtt-test/dashboard.html
+    - mqtt-test/house_models.js
+    - mqtt-test/preview/**
+    - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only one deployment at a time; a newer push replaces a queued one, but a running deploy finishes.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Assemble site
+      run: |
+        if [ ! -f mqtt-test/preview/data.json ]; then
+          echo "::error file=mqtt-test/preview/data.json::No recording to show: add mqtt-test/preview/data.json (preview_data.py <mqtt.log> --out data.json)"
+          exit 1
+        fi
+        python3 -c "import json, sys; rows = json.load(open('mqtt-test/preview/data.json')); print(f'{len(rows)} messages in the recording')"
+
+        mkdir _site
+        # The dashboard in preview mode: it replays data.json and hides the live broker controls.
+        sed 's|<meta charset="utf-8">|<meta charset="utf-8">\n<meta name="ottd-preview" content="data.json">|' \
+          mqtt-test/dashboard.html > _site/index.html
+        grep -q 'name="ottd-preview"' _site/index.html
+        cp mqtt-test/house_models.js mqtt-test/preview/data.json _site/
+
+        # Serve files as they are (no Jekyll processing).
+        touch _site/.nojekyll
+        ls -la _site
+
+    - name: Upload Pages artifact
+      uses: actions/upload-pages-artifact@v4
+      with:
+        path: _site
+
+  deploy:
+    name: Deploy
+    needs: build
+
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+    - name: Deploy to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@v4

@@ -1,0 +1,28 @@
+{
+	"id": "windmill",
+	"name": "Windmill",
+	"feature": "object",
+	"model": {"scene_script": "scene.py"},
+	"footprint": [2, 1],
+	"max_height": 1.0,
+	"views": 4,
+	"samples": 48,
+	"ground_shadow": true,
+	"animation": {"frames": 8, "scene_frames": [1, 9], "speed": 3},
+	"materials": {
+		"MillBody":  {"preset": "concrete", "colour": [0.55, 0.52, 0.45]},
+		"MillCap":   {"preset": "roof_slate"},
+		"Sail":      {"preset": "wood", "colour": [0.62, 0.55, 0.42], "ramps": ["sand", "brown"]},
+		"SailFrame": {"preset": "wood"},
+		"Brick":     {"preset": "brick"},
+		"RoofTiles": {"preset": "roof_tiles"}
+	},
+	"object": {
+		"class": "3DPL",
+		"class_name": "3D pipeline",
+		"build_cost_multiplier": 6,
+		"remove_cost_multiplier": 3,
+		"height": 5,
+		"introduction_year": 1700
+	}
+}

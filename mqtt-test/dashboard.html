@@ -411,6 +411,11 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
 :root[data-theme="openttd"] #w-help, :root[data-theme="openttd"] #w-meta, :root[data-theme="openttd"] #w-side .hint { color: #303030; }
 :root[data-theme="openttd"] #w-side select { background: var(--ottd-black); color: var(--ottd-light); border: 1px solid var(--ottd-black); }
 :root[data-theme="openttd"] #w-empty { color: var(--ottd-black); }
+/* Preview mode (a hosted copy replaying a bundled recording): the note shows, the live controls don't. */
+.note { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; font-size: 13px; color: var(--text-secondary); }
+.note b { color: var(--text-primary); font-weight: 600; }
+.preview #url, .preview #prefix, .preview #connect { display: none; }
+:root[data-theme="openttd"] .note { box-shadow: var(--ottd-raised); color: var(--ottd-black); }
 </style>
 </head>
 <body>
@@ -433,6 +438,7 @@ a.tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; 
     </div>
   </header>
   </div>
+  <p class="note" id="preview-note" hidden><b>Preview with recorded data.</b> This replays one real test run: a headless OpenTTD (JGRPP) server on a 256×256 sample map, fast-forwarded from 1990 to March 2054 and recorded from the MQTT bridge, with symmetric cargodist for passengers. Three test AIs run named town bus lines on JGRPP timetables (BusTest #1 and #2 with auto-separation, BusTest #3 with scheduled dispatch, until it went bankrupt); RailTest #1 runs passenger trains from three towns into one hub station, with feeder buses; SharingTest #1 runs buses between other companies' stops and pays them infrastructure sharing fees. The tabs cover the overview, routes, cargo networks (as subway maps), companies, the event feed, a vehicle heatmap of the last 24 months and the map in 3D. Monthly economy figures cover the whole run; the fleet and cargo network show the last month; vehicle movements cover its last 200 days. The theme menu switches between Light, Dark and the OpenTTD theme. Live mode connects to a broker over WebSockets, which this hosted preview can't do; use "Load mqtt.log" to view a log of your own.</p>
 
   <nav class="tabs" id="tabs" aria-label="Views">
     <a href="#overview" data-v="overview" title="Overview (1)">Overview</a>
@@ -4425,6 +4431,10 @@ $('file').addEventListener('change', ev => { const f = ev.target.files[0]; if (f
 window.addEventListener('resize', scheduleRender);
 
 const params = new URLSearchParams(location.search);
+/* Preview mode: <meta name="ottd-preview" content="data.json"> (added by the GitHub Pages build) or ?replay=<url>
+   replays a recording, a JSON list of [topic, payload] as preview_data.py writes, and hides the live controls. */
+const previewData = params.get('replay') || document.querySelector('meta[name="ottd-preview"]')?.content || '';
+if (previewData) { document.querySelector('.viz-root').classList.add('preview'); $('preview-note').hidden = false; }
 /* Theme: auto (follows the system), light, dark or openttd; from ?theme=, else the last choice. */
 const THEMES = ['auto', 'light', 'dark', 'openttd'];
 function setTheme(t, save) {
@@ -4435,7 +4445,7 @@ function setTheme(t, save) {
 }
 let savedTheme = null;
 try { savedTheme = localStorage.getItem('ottd-dashboard-theme'); } catch (e) { /* storage unavailable */ }
-setTheme(params.get('theme') || savedTheme || 'auto', false);
+setTheme(params.get('theme') || savedTheme || (previewData ? 'openttd' : 'auto'), false);
 $('theme').addEventListener('change', ev => { setTheme(ev.target.value, true); render(); World.layout(); World.redraw(); });
 if (params.get('url')) $('url').value = params.get('url');
 if (params.get('prefix')) $('prefix').value = params.get('prefix');
@@ -4443,6 +4453,12 @@ navigate();
 /* Re-render once web fonts arrive, so measured label widths are right. */
 if (document.fonts) document.fonts.addEventListener('loadingdone', scheduleRender);
 if (params.get('connect') === '1') connect();
+if (previewData) {
+  setStatus('wait', 'Loading recorded run…');
+  fetch(previewData).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(rows => replay(rows.map(r => r[0] + ' ' + r[1]).join('\n')))
+    .catch(() => setStatus('bad', 'Could not load the recorded run'));
+}
 /* Hook for tests and embedding: window.ottdReplay(text) */
 window.ottdReplay = replay;
 /* ...and window.ottdHandle(topic, payload), one message as if from the broker. */
