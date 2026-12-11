@@ -1,0 +1,11 @@
+{
+	"id": "plate",
+	"name": "Alignment plate",
+	"feature": "object",
+	"model": {"scene_script": "scene.py"},
+	"footprint": [1, 1],
+	"max_height": 0.1,
+	"views": 1,
+	"samples": 16,
+	"materials": {"Plate": {"preset": "stone"}}
+}
