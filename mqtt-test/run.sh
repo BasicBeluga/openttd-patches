@@ -13,6 +13,9 @@
 #   (default 0; e.g. RAIL_AI=3 RAIL_TRACKS="2 3 4"). Rail companies get a bigger script time slice
 #   (SCRIPT_OPCODES, default 100000 opcodes a tick) and a station spread of 20, for joined interchange stations.
 #   Planning a line takes game months: use SPEED=0 to see lines run.
+#   RAIL_SHARING=1 turns on rail infrastructure sharing (fees paid even in debt): each rail company then also runs
+#   open access trains on other companies' lines, paying them the rail sharing fee (RAIL_SHARING_FEE=<money per
+#   day per 1000 tonnes of train>, default 100, the game's default).
 # Set SHARING_AI=1 to turn on road infrastructure sharing (with fees paid even in debt) and add a SharingTestAI
 #   company, whose buses link other companies' bus stops in two towns, so it pays them sharing fees.
 #   SHARING_FEE=<money per day> sets the road sharing fee a bus pays per day in another company's station
@@ -87,6 +90,11 @@ for ((i = 0; i < NUM_AI; i++)); do cmd "start_ai BusTestAI"; sleep 1; done
 if [ "$RAIL" -gt 0 ]; then
   cmd "setting script.script_max_opcode_till_suspend ${SCRIPT_OPCODES:-100000}"
   cmd "setting station.station_spread 20"
+  if [ "${RAIL_SHARING:-0}" = "1" ]; then
+    cmd "setting economy.infrastructure_sharing[0] 1"
+    cmd "setting economy.sharing_payment_in_debt 1"
+    cmd "setting economy.sharing_fee[0] ${RAIL_SHARING_FEE:-100}"
+  fi
   for ((i = 0; i < RAIL; i++)); do
     cmd "start_ai RailTestAI tracks=${RAIL_TRACK_LIST[i % ${#RAIL_TRACK_LIST[@]}]}"; sleep 1
   done

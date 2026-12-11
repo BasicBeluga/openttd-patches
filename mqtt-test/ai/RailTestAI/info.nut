@@ -2,7 +2,7 @@ class RailTestAI extends AIInfo {
 	function GetAuthor()      { return "openttd-patches MQTT test"; }
 	function GetName()        { return "RailTestAI"; }
 	function GetShortName()   { return "RTAI"; }
-	function GetDescription() { return "Test AI: multi-track passenger main lines through several towns, with signals, express and local services, an interchange between lines and feeder buses."; }
+	function GetDescription() { return "Test AI: multi-track passenger main lines through several towns, with signals, express and local services, an interchange between lines, feeder buses, bridges, and open access trains on other companies' lines when rail sharing is on."; }
 	function GetVersion()     { return 2; }
 	function MinVersionToLoad() { return 1; }
 	function GetAPIVersion()  { return "17"; }

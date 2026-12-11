@@ -263,6 +263,13 @@ fee. The game books the fees as their own expense types (sharing cost and sharin
   `owner` and `station` (`-1` for track: trains pay per day on other companies' track), with the
   `station_name` and the amount `paid`. Vehicles pay at stations while loading there.
 
+Trains pay only for track, never at stations: each day, `economy.sharing_fee[0]` per 1000 tonnes of train
+for the time it ran on another company's track (default 100, so a 200-tonne passenger train pays about
+7,000 a year if it spends the whole year on another company's line). Trains may also use other companies'
+stations, waypoints and depots, and be bought in their depots. The script API supports all of this
+through ordinary commands, but `AIStation.IsValidStation` and the vehicle and station lists only cover
+the script's own company, so an AI finds other companies' lines from the map (see RailTestAI's open access).
+
 The per-route figures are counted by the bridge as fees are paid, while it is connected, and are not
 saved: fees paid before it connected are missing. They also differ slightly from the company totals,
 which the game books in whole money per small fee, rounding with one fractional remainder per company.
@@ -384,7 +391,14 @@ class MqttEcho extends GSController {
     to build is avoided and the section searched again, and a line that can't be finished is removed.
   - Trains standing at the same tile outside a station at two monthly checks are logged as stuck
     (`OTTD_ARGS="-d script=4"`).
-  - Its lines and stations are kept in the save, so it carries on from a loaded game.
+  - Open access: with rail infrastructure sharing on (`RAIL_SHARING=1`), once it has a line of its own
+    it runs a service on another company's line each year, up to 2 (`<A>-<B> Open Access`). It finds
+    other companies' rail depots on the map and follows their track (over bridges) to list the stations
+    in the order a train meets them, buys 2 trains in that company's depot sized to its platforms, and
+    sends them non-stop to every station and back, serviced at that company's depots at both ends. It
+    pays the owner the rail sharing fee; with 3 rail companies every company pays and receives fees. A
+    service ends, and its trains are sold, if the line's owner goes or sharing is turned off.
+  - Its lines, stations and open access services are kept in the save, so it carries on from a loaded game.
 - `ai/FreightTestAI`: an original test AI for freight and production chains, using only the script
   API's view of industries, so it works with any industry set. For each freight cargo it pairs an
   industry that produces it with one 20 to 70 tiles away that accepts it, puts a truck stop at both,
@@ -456,6 +470,12 @@ Options for `run.sh`, as environment variables:
   lines out of Lontborough (to Mardhattan and to Dronfingfield), two 3-track lines meeting at
   Breningwell (from Findington and from Tudingville) and a 4-track Lontborough - Brenfingley - Senley
   line that crosses the first company's line and a river on sets of four bridges.
+- `RAIL_SHARING=1`: with `RAIL_AI`, turn on rail infrastructure sharing and
+  `economy.sharing_payment_in_debt`, so the rail companies run open access trains on each other's lines
+  and pay track fees (`RAIL_SHARING_FEE=<money per day per 1000 tonnes>`, default 100). On the sample
+  map with `RAIL_AI=3 RAIL_TRACKS="2 3 4" RAIL_SHARING=1 SPEED=0` each company serves the other two's
+  lines by 1995 and pays and receives about 13,000 a year in fees. At the default fee the open access
+  trains mostly lose money, as they pay fees for every day on the line.
 - `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
   auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).

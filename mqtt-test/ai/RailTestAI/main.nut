@@ -29,6 +29,9 @@
  * feeder bus line to its town centre, with the bus stop joined to the rail station, so cargodist
  * routes passengers town centre -> bus -> train -> train -> bus.
  *
+ * With rail infrastructure sharing on, it also runs open access trains on other companies' lines,
+ * found by following their track from their depots, paying them the rail sharing fee (see TryOpenAccess).
+ *
  * Track is laid along a corridor search: one A* search per section moves a cross-section as wide
  * as the line (orthogonal steps, parallel bridges over whatever blocks the way, no tunnels, level
  * crossings over straight roads, curves on flat land), and every track is derived from it, inner tracks turning earlier than
@@ -43,6 +46,8 @@ const NODES = 60000;        // A* nodes per section
 const MAX_BRIDGE = 12;      // longest bridge, in tiles from head to head
 
 /* Services; a track's service 0 is used by both. */
+const MAX_OPEN = 2;         // open access services, one a year while rail sharing is on
+const OPEN_TRAINS = 2;      // trains per open access service on another company's line
 const LOCAL = 1;
 const EXPRESS = 2;
 
@@ -65,9 +70,14 @@ class RailTestAI extends AIController {
 	bridges = null;      // bridge head -> other head, for the line being planned (both ways)
 	bridge_ok = null;    // cache for CanBridge
 	pf_nodes = 0;        // nodes searched by the last FindCorridor that failed
+	open = null;         // open access services on other companies' lines (see TryOpenAccess); saved
+	next_open = 0;
+	selling = null;      // trains of ended open access services, sent to a depot to be sold
 
 	constructor() {
 		this.lines = [];
+		this.open = [];
+		this.selling = {};
 		this.feeders = [];
 		this.tried = {};
 		this.blocked = {};
@@ -1054,10 +1064,12 @@ function RailTestAI::BuildTrain(line, svc)
 {
 	local e = this.Engines();
 	if (e == null) return null;
-	local train = AIVehicle.BuildVehicle(line.depot, e[svc]);
+	local len = "len" in line ? line.len : PLATFORM_LEN;
+	local train = AIVehicle.BuildVehicle(line.depot, e[svc == "E" ? "E" : "L"]);
 	if (!AIVehicle.IsValidVehicle(train)) { AILog.Warning("Train failed: " + AIError.GetLastErrorString()); return null; }
-	local limit = PLATFORM_LEN * 16;
-	for (local i = 0; i < this.Wagons(svc); i++) {
+	local limit = len * 16;
+	local wagons = svc == "O" ? 2 * len - 3 : this.Wagons(svc);
+	for (local i = 0; i < wagons; i++) {
 		local w = AIVehicle.BuildVehicle(line.depot, e.wagon);
 		if (!AIVehicle.IsValidVehicle(w)) break;
 		AIVehicle.MoveWagon(w, 0, train, AIVehicle.GetNumWagons(train) - 1);
@@ -1077,7 +1089,7 @@ function RailTestAI::BuildTrain(line, svc)
 	if ((svc in line.groups) && AIGroup.IsValidGroup(line.groups[svc])) {
 		AIGroup.MoveVehicle(line.groups[svc], train);
 	} else {
-		local g = this.NameLine(train, line.name + (svc == "E" ? " Express" : " Local"));
+		local g = this.NameLine(train, line.name + (svc == "E" ? " Express" : svc == "L" ? " Local" : ""));
 		if (g != null) line.groups[svc] <- g;
 	}
 	AIVehicle.StartStopVehicle(train);
@@ -1119,6 +1131,15 @@ function RailTestAI::ManageLines()
 	}
 }
 
+/* Own lines and open access services: everything with train groups. */
+function RailTestAI::AllServices()
+{
+	local all = [];
+	foreach (line in this.lines) all.append(line);
+	foreach (oa in this.open) all.append(oa);
+	return all;
+}
+
 /*
  * Log trains standing at the same tile outside a station at two checks in a row (a month
  * apart): stuck at a signal, or lost. A test of the signalling, and of tools that should spot it.
@@ -1126,7 +1147,7 @@ function RailTestAI::ManageLines()
 function RailTestAI::ReportStuck()
 {
 	local now = {};
-	foreach (line in this.lines) {
+	foreach (line in this.AllServices()) {
 		foreach (svc, g in line.groups) {
 			if (!AIGroup.IsValidGroup(g)) continue;
 			foreach (v, _ in AIVehicleList_Group(g)) {
@@ -1141,6 +1162,182 @@ function RailTestAI::ReportStuck()
 		}
 	}
 	this.stopped = now;
+}
+
+/* ---------- open access: trains on other companies' lines ---------- */
+
+/* Whether rail infrastructure sharing is on, so trains may run on other companies' track. */
+function RailTestAI::RailSharing()
+{
+	local s = "economy.infrastructure_sharing[0]";
+	return AIGameSettings.IsValid(s) && AIGameSettings.GetValue(s) != 0;
+}
+
+/* Every rail depot of another company: depot -> owner. The map is scanned in strips. */
+function RailTestAI::ForeignDepots()
+{
+	local me = AICompany.ResolveCompanyID(AICompany.COMPANY_SELF);
+	local found = {};
+	local mx = AIMap.GetMapSizeX() - 2, my = AIMap.GetMapSizeY() - 2;
+	for (local y = 1; y <= my; y += 16) {
+		local list = AITileList();
+		list.AddRectangle(this.D(1, y), this.D(mx, min(y + 15, my)));
+		list.Valuate(AIRail.IsRailDepotTile); list.KeepValue(1);
+		list.Valuate(AITile.GetOwner);
+		foreach (t, o in list) if (o != me && AICompany.ResolveCompanyID(o) != AICompany.COMPANY_INVALID) found[t] <- o;
+	}
+	return found;
+}
+
+/*
+ * The tiles a rail tile connects to, whatever its owner: along its track pieces (a plain tile, a
+ * station, waypoint or level crossing), to the far head of a bridge, or out of a depot's front.
+ * Track bits per edge: NE 1|4|32, SW 1|8|16, NW 2|4|16, SE 2|8|32.
+ */
+function RailTestAI::RailNeighbours(t)
+{
+	if (AIRail.IsRailDepotTile(t)) return [AIRail.GetRailDepotFrontTile(t)];
+	if (AIBridge.IsBridgeTile(t)) {
+		if (!AITile.HasTransportType(t, AITile.TRANSPORT_RAIL)) return [];
+		local o = AIBridge.GetOtherBridgeEnd(t);
+		local d = this.DirTowards(t, o);
+		return [t - this.DirOffset(d), o];
+	}
+	local bits = AIRail.GetRailTracks(t);
+	if (bits == AIRail.RAILTRACK_INVALID) return [];
+	local out = [];
+	/* Edge masks in DirOffset order: +x (SW), -x (NE), +y (SE), -y (NW). */
+	foreach (d, mask in [25, 37, 42, 22]) {
+		if ((bits & mask) == 0) continue;
+		local u = t + this.DirOffset(d);
+		local back = [37, 25, 22, 42][d];
+		if (AIRail.IsRailDepotTile(u)) { if (AIRail.GetRailDepotFrontTile(u) == t) out.append(u); continue; }
+		if (AIBridge.IsBridgeTile(u)) {
+			if (AITile.HasTransportType(u, AITile.TRANSPORT_RAIL) && this.DirTowards(u, AIBridge.GetOtherBridgeEnd(u)) == d) out.append(u);
+			continue;
+		}
+		local ub = AIRail.GetRailTracks(u);
+		if (ub != AIRail.RAILTRACK_INVALID && (ub & back) != 0) out.append(u);
+	}
+	return out;
+}
+
+/*
+ * Follow another company's line from one of its depots, over its own track only: its stations in
+ * the order a train meets them leaving the depot (nearest tile of each), and its depots with their
+ * distance. Returns { owner, depot, stops = [tile...], depots = { depot -> distance } }, or null.
+ */
+function RailTestAI::FollowLine(depot)
+{
+	local owner = AITile.GetOwner(depot);
+	local depth = {};
+	depth[depot] <- 0;
+	local queue = [depot], depots = {}, stations = {};
+	for (local head = 0; head < queue.len() && queue.len() < 30000; head++) {
+		local t = queue[head];
+		foreach (u in this.RailNeighbours(t)) {
+			if ((u in depth) || AITile.GetOwner(u) != owner) continue;
+			depth[u] <- depth[t] + 1;
+			queue.append(u);
+			if (AIRail.IsRailDepotTile(u)) depots[u] <- depth[u];
+			if (AIRail.IsRailStationTile(u)) {
+				local s = AIStation.GetStationID(u);
+				if (!(s in stations)) stations[s] <- u;
+			}
+		}
+	}
+	if (stations.len() < 2) return null;
+	local order = AIList();
+	foreach (s, u in stations) order.AddItem(u, depth[u]);
+	order.Sort(AIList.SORT_BY_VALUE, AIList.SORT_ASCENDING);
+	local stops = [];
+	foreach (u, _ in order) stops.append(u);
+	depots[depot] <- 0;
+	return { owner = owner, depot = depot, stops = stops, depots = depots };
+}
+
+/* Platform length, in tiles, of the station tile t, along the axis of a train entering from `from`. */
+function RailTestAI::PlatformLength(t, from)
+{
+	local s = AIStation.GetStationID(t), step = t - from, len = 0;
+	for (local u = t; AIRail.IsRailStationTile(u) && AIStation.GetStationID(u) == s; u += step) len++;
+	return len;
+}
+
+/*
+ * Start an open access service on another company's line: trains of ours, bought in its depot,
+ * calling at all its stations and serviced at its depots, paying it the rail sharing fee for every
+ * day on its track. One line per company it can reach, the one with the most stations not served yet.
+ */
+function RailTestAI::TryOpenAccess()
+{
+	local served = {};
+	foreach (oa in this.open) foreach (u in oa.stops) served[AIStation.GetStationID(u)] <- true;
+	local best = null;
+	foreach (depot, owner in this.ForeignDepots()) {
+		if (AIRail.GetRailType(depot) != this.rail_type) continue;
+		local line = this.FollowLine(depot);
+		if (line == null) continue;
+		local known = false;
+		foreach (u in line.stops) if (AIStation.GetStationID(u) in served) known = true;
+		if (known) continue;
+		if (best == null || line.stops.len() > best.stops.len()) best = line;
+	}
+	if (best == null) return false;
+	local first = best.stops[0], last = best.stops[best.stops.len() - 1];
+	local far = null;
+	foreach (d, dist in best.depots) {
+		if (far == null || AIMap.DistanceManhattan(AIRail.GetRailDepotFrontTile(d), last) < AIMap.DistanceManhattan(AIRail.GetRailDepotFrontTile(far), last)) far = d;
+	}
+	local flags = AIOrder.OF_NON_STOP_INTERMEDIATE;
+	local service = AIOrder.OF_NON_STOP_INTERMEDIATE | AIOrder.OF_SERVICE_IF_NEEDED;
+	local orders = [];
+	foreach (i, u in best.stops) {
+		if (i == best.stops.len() - 1 && far != best.depot) orders.append([far, service]);
+		orders.append([u, flags]);
+	}
+	for (local i = best.stops.len() - 2; i > 0; i--) orders.append([best.stops[i], flags]);
+	orders.append([best.depot, service]);
+	local front = AIRail.GetRailDepotFrontTile(best.depot);
+	local len = AIRail.IsRailStationTile(front) ? this.PlatformLength(front, best.depot) : PLATFORM_LEN;
+	local a = AITown.GetName(AITile.GetClosestTown(first)), b = AITown.GetName(AITile.GetClosestTown(last));
+	local oa = {
+		owner = best.owner, depot = best.depot, stops = best.stops, len = max(2, len),
+		name = this.Between(a, b) + " Open Access", groups = {}, orders = { O = orders }
+	};
+	local train = this.BuildTrain(oa, "O");
+	if (train == null) {
+		AILog.Warning("Open access on " + AICompany.GetName(best.owner) + "'s " + this.Between(a, b) + " line failed");
+		return false;
+	}
+	this.open.append(oa);
+	AILog.Info(AIDate.GetYear(AIDate.GetCurrentDate()) + "-" + AIDate.GetMonth(AIDate.GetCurrentDate()) + "-" + AIDate.GetDayOfMonth(AIDate.GetCurrentDate()) +
+		": open access service on " + AICompany.GetName(best.owner) + "'s line, " + best.stops.len() + " stations: " + oa.name);
+	return true;
+}
+
+/* Keep each open access service running with OPEN_TRAINS trains, while its line is there. */
+function RailTestAI::ManageOpenAccess()
+{
+	for (local i = this.open.len() - 1; i >= 0; i--) {
+		local oa = this.open[i];
+		if (!AIRail.IsRailDepotTile(oa.depot) || AITile.GetOwner(oa.depot) != oa.owner || !this.RailSharing()) {
+			AILog.Info(oa.name + ": the line or sharing has gone; service ended");
+			if ("O" in oa.groups && AIGroup.IsValidGroup(oa.groups.O)) {
+				foreach (v, _ in AIVehicleList_Group(oa.groups.O)) { AIVehicle.SendVehicleToDepot(v); this.selling[v] <- true; }
+			}
+			this.open.remove(i);
+			continue;
+		}
+		local e = this.Engines();
+		if (e == null || this.Spendable() < this.TrainPrice(e, LOCAL)) continue;
+		if (this.Running(oa, "O") < OPEN_TRAINS) this.BuildTrain(oa, "O");
+	}
+	local gone = [];
+	foreach (v, _ in this.selling) {
+		if (!AIVehicle.IsValidVehicle(v) || (AIVehicle.IsStoppedInDepot(v) && AIVehicle.SellVehicle(v))) gone.append(v);
+	}
+	foreach (v in gone) delete this.selling[v];
 }
 
 /* Borrow only what is needed: repay the loan down to a cash reserve. */
@@ -1187,7 +1384,7 @@ function RailTestAI::TryNewLine()
 
 function RailTestAI::Save()
 {
-	return { lines = this.lines, feeders = this.feeders, tried = this.tried };
+	return { lines = this.lines, feeders = this.feeders, tried = this.tried, open = this.open };
 }
 
 function RailTestAI::Load(version, data)
@@ -1196,6 +1393,7 @@ function RailTestAI::Load(version, data)
 	if ("lines" in data) this.lines = data.lines;
 	if ("feeders" in data) this.feeders = data.feeders;
 	if ("tried" in data) this.tried = data.tried;
+	if ("open" in data) this.open = data.open;
 }
 
 /* ---------- feeder buses ---------- */
@@ -1437,8 +1635,13 @@ function RailTestAI::Start()
 				this.TryNewLine();
 				if (this.next_line <= now) this.next_line = now + 30;
 			}
+			if (this.lines.len() > 0 && this.open.len() < MAX_OPEN && now >= this.next_open) {
+				this.next_open = now + 365;
+				if (this.RailSharing()) this.TryOpenAccess();
+			}
 			if (now >= this.next_manage) {
 				this.ManageLines();
+				this.ManageOpenAccess();
 				this.next_manage = now + 30;
 			}
 			this.KeepFeeders();
