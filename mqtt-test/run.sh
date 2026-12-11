@@ -7,7 +7,11 @@
 # Set TIMETABLE=1 to give the AI companies JGRPP automatic timetables and auto-separation;
 #   company 3 (if present) uses scheduled dispatch instead (DISPATCH_DAYS=<period>, default 30).
 # Set CARGODIST=<manual|asymmetric|symmetric> for the passenger and mail distribution (default symmetric).
-# Set RAIL_AI=1 to add a RailTestAI company (passenger rail to a hub, with feeder buses) after the bus AIs.
+# Set RAIL_AI=<n> to add n RailTestAI companies after the bus AIs: multi-track passenger main lines through several
+#   towns, signalled, with express and local trains, an interchange between lines and feeder buses.
+#   RAIL_TRACKS="<n> ..." sets the tracks per line of each company in turn: 2, 3, 4, or 0 for by town size
+#   (default 0; e.g. RAIL_AI=3 RAIL_TRACKS="2 3 4"). Rail companies get a bigger script time slice
+#   (SCRIPT_OPCODES, default 100000 opcodes a tick) and a station spread of 20, for joined interchange stations.
 # Set SHARING_AI=1 to turn on road infrastructure sharing (with fees paid even in debt) and add a SharingTestAI
 #   company, whose buses link other companies' bus stops in two towns, so it pays them sharing fees.
 #   SHARING_FEE=<money per day> sets the road sharing fee a bus pays per day in another company's station
@@ -53,7 +57,8 @@ SUB=$!
 FIFO="$OUT/console.fifo"; rm -f "$FIFO"; mkfifo "$FIFO"
 FREIGHT="${FREIGHT_AI:-0}"
 if [ -n "$LOAD" ]; then MAP_ARGS=(-g "$LOAD"); NUM_AI=0; RAIL_AI=0; FREIGHT=0; SHARING_AI=0; else MAP_ARGS=(-G "$SEED"); fi
-RAIL=$([ "${RAIL_AI:-0}" = "1" ] && echo 1 || echo 0)
+RAIL="${RAIL_AI:-0}"
+read -r -a RAIL_TRACK_LIST <<< "${RAIL_TRACKS:-0}"
 SHARING=$([ "${SHARING_AI:-0}" = "1" ] && echo 1 || echo 0)
 TOTAL_AI=$((NUM_AI + RAIL + FREIGHT + SHARING))
 [ "${ALLOW_MISSING_NEWGRF:-0}" = "1" ] && export OPENTTD_ALLOW_MISSING_NEWGRF=1
@@ -78,7 +83,13 @@ if [ -n "$CARGODIST_FREIGHT" ]; then
   cmd "setting linkgraph.distribution_default $FDIST"
 fi
 for ((i = 0; i < NUM_AI; i++)); do cmd "start_ai BusTestAI"; sleep 1; done
-[ "$RAIL" = "1" ] && cmd "start_ai RailTestAI" && sleep 1
+if [ "$RAIL" -gt 0 ]; then
+  cmd "setting script.script_max_opcode_till_suspend ${SCRIPT_OPCODES:-100000}"
+  cmd "setting station.station_spread 20"
+  for ((i = 0; i < RAIL; i++)); do
+    cmd "start_ai RailTestAI tracks=${RAIL_TRACK_LIST[i % ${#RAIL_TRACK_LIST[@]}]}"; sleep 1
+  done
+fi
 for ((i = 0; i < FREIGHT; i++)); do cmd "start_ai FreightTestAI"; sleep 1; done
 if [ "$SHARING" = "1" ]; then
   cmd "setting economy.infrastructure_sharing[1] 1"
