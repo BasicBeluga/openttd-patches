@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # If you change this version, change the numbers in the cache step,
-      # .github/workflows/preview-build.yml (2x) and os/emscripten/Dockerfile too.
+      # .github/workflows/release-emscripten.yml (2x) and os/emscripten/Dockerfile too.
       image: emscripten/emsdk:6.0.1
 
     steps:
@@ -35,7 +35,7 @@ jobs:
       uses: actions/cache@v6
       with:
         # If you change this version, change the numbers in the image configuration step,
-        # .github/workflows/preview-build.yml (2x) and os/emscripten/Dockerfile too.
+        # .github/workflows/release-emscripten.yml (2x) and os/emscripten/Dockerfile too.
         path: /emsdk/upstream/emscripten/cache
         key: 6.0.1-${{ runner.os }}
 

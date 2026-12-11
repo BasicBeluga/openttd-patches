@@ -1,11 +1,11 @@
-name: Preview build
+name: Release (Emscripten)
 
 on:
   workflow_call:
 
 jobs:
-  preview:
-    name: Build preview
+  emscripten:
+    name: Web (Emscripten)
 
     runs-on: ubuntu-latest
     container:
@@ -14,15 +14,14 @@ jobs:
       image: emscripten/emsdk:6.0.1
 
     steps:
-    - name: Checkout
-      uses: actions/checkout@v7
+    - name: Download source
+      uses: actions/download-artifact@v8
       with:
-        ref: ${{ github.event.pull_request.head.sha }}
+        name: internal-source
 
-    - name: Name branch
+    - name: Unpack source
       run: |
-        git config --global --add safe.directory ${GITHUB_WORKSPACE}
-        git checkout -b pr${{ github.event.pull_request.number }}
+        tar -xf source.tar.gz --strip-components=1
 
     - name: Setup cache
       uses: actions/cache@v6
@@ -47,7 +46,7 @@ jobs:
 
         echo "::group::Build"
         echo "Running on $(nproc) cores"
-        make -j$(nproc) tools
+        cmake --build . -j $(nproc) --target tools
         echo "::endgroup::"
 
     - name: Install GCC problem matcher
@@ -70,23 +69,14 @@ jobs:
         cmake --build . -j $(nproc) --target openttd
         echo "::endgroup::"
 
-    - name: Prepare preview
+    - name: Collect web build
       run: |
-        mkdir public
+        mkdir web
+        cp build/openttd.data build/openttd.html build/openttd.js build/openttd.wasm web/
 
-        cp build/openttd.data public/
-        cp build/openttd.html public/
-        cp build/openttd.js public/
-        cp build/openttd.wasm public/
-
-        mkdir pr
-        echo ${{ github.event.pull_request.number }} > ./pr/number
-
-    - name: Upload artifacts
+    - name: Store bundles
       uses: actions/upload-artifact@v7
       with:
-        name: pr${{ github.event.pull_request.number }}
-        path: |
-          public
-          pr
-        retention-days: 1
+        name: openttd-web
+        path: web
+        retention-days: 5

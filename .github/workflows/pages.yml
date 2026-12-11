@@ -6,17 +6,13 @@ name: GitHub Pages
 #   https://<owner>.github.io/<repo>/
 #
 # One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+# Redeploys on every push to jgrpp, so the published panel always matches the checked-in code.
 # To show another run, replace mqtt-test/preview/data.json with preview_data.py's .json output.
 
 on:
   push:
     branches:
     - jgrpp
-    paths:
-    - mqtt-test/dashboard.html
-    - mqtt-test/house_models.js
-    - mqtt-test/preview/**
-    - .github/workflows/pages.yml
   workflow_dispatch:
 
 permissions:
