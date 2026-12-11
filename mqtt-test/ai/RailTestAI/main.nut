@@ -30,8 +30,8 @@
  * routes passengers town centre -> bus -> train -> train -> bus.
  *
  * Track is laid along a corridor search: one A* search per section moves a cross-section as wide
- * as the line (orthogonal steps, no bridges or tunnels, level crossings over straight roads,
- * curves on flat land), and every track is derived from it, inner tracks turning earlier than
+ * as the line (orthogonal steps, parallel bridges over whatever blocks the way, no tunnels, level
+ * crossings over straight roads, curves on flat land), and every track is derived from it, inner tracks turning earlier than
  * outer ones (see FindCorridor). The whole line is planned and priced before anything is built.
  */
 
@@ -39,7 +39,8 @@ const PLATFORM_LEN = 4;
 const SIGNAL_GAP = 6;
 const MAX_LINES = 2;
 const MIN_STOP_GAP = 16;   // least distance between two stations of a line
-const NODES = 60000;        // A* nodes per track per section
+const NODES = 60000;        // A* nodes per section
+const MAX_BRIDGE = 12;      // longest bridge, in tiles from head to head
 
 /* Services; a track's service 0 is used by both. */
 const LOCAL = 1;
@@ -61,6 +62,8 @@ class RailTestAI extends AIController {
 	next_line = 0;
 	stopped = null;      // train -> tile, for trains found standing outside a station at the last check
 	overlap = null;      // a tile the tracks of the last corridor found would both use
+	bridges = null;      // bridge head -> other head, for the line being planned (both ways)
+	bridge_ok = null;    // cache for CanBridge
 	pf_nodes = 0;        // nodes searched by the last FindCorridor that failed
 
 	constructor() {
@@ -73,6 +76,8 @@ class RailTestAI extends AIController {
 		this.tinfo = {};
 		this.built = [];
 		this.stopped = {};
+		this.bridges = {};
+		this.bridge_ok = {};
 	}
 }
 
@@ -132,6 +137,18 @@ function RailTestAI::Rail(a, t, b)
 	for (local n = 0; ; n++) {
 		if (AIRail.AreTilesConnected(a, t, b)) return true;
 		if (AIRail.BuildRail(a, t, b)) { this.built.append(t); return true; }
+		if (!this.Again(n)) return false;
+	}
+}
+
+/* A rail bridge from head a to head b, unless it is there already. */
+function RailTestAI::Bridge(a, b)
+{
+	if (AIBridge.IsBridgeTile(a) && AIBridge.GetOtherBridgeEnd(a) == b) return true;
+	local type = this.BridgeType(AIMap.DistanceManhattan(a, b) + 1);
+	if (type == null) return false;
+	for (local n = 0; ; n++) {
+		if (AIBridge.BuildBridge(AIVehicle.VT_RAIL, type, a, b)) { this.built.append(a); return true; }
 		if (!this.Again(n)) return false;
 	}
 }
@@ -259,6 +276,46 @@ function RailTestAI::CanTurn(c, d, nd, n)
 	return true;
 }
 
+/* The fastest rail bridge for a span of len tiles (heads included), or null. */
+function RailTestAI::BridgeType(len)
+{
+	local list = AIBridgeList_Length(len);
+	if (list.IsEmpty()) return null;
+	list.Valuate(AIBridge.GetMaxSpeed);
+	list.Sort(AIList.SORT_BY_VALUE, AIList.SORT_DESCENDING);
+	return list.Begin();
+}
+
+/*
+ * Whether n parallel bridges can carry the corridor from head s to head e (moving in direction d),
+ * one per track, track k's bridge k tiles to the left. Cached for a line's planning.
+ */
+function RailTestAI::CanBridge(s, e, d, n)
+{
+	local key = (s * 4 + d) * 64 + AIMap.DistanceManhattan(s, e);
+	if (key in this.bridge_ok) return this.bridge_ok[key];
+	local ok = true;
+	local type = this.BridgeType(AIMap.DistanceManhattan(s, e) + 1);
+	if (type == null) ok = false;
+	local lo = this.DirOffset(this.Left(d)), fwd = this.DirOffset(d);
+	for (local k = 0; k < n && ok; k++) {
+		local a = s + lo * k, b = e + lo * k;
+		foreach (h in [a, b]) {
+			if ((h in this.blocked) || (h in this.reserved)) { ok = false; break; }
+			local kind = this.TileKind(h);
+			if (kind < 0 || kind >= 100) { ok = false; break; }
+		}
+		/* Not over track planned for this line, which is not built yet. */
+		for (local t = a + fwd; ok && t != b; t += fwd) if (t in this.reserved) ok = false;
+		if (ok) {
+			local test = AITestMode();
+			ok = AIBridge.BuildBridge(AIVehicle.VT_RAIL, type, a, b);
+		}
+	}
+	this.bridge_ok[key] <- ok;
+	return ok;
+}
+
 /*
  * A* for a corridor of n parallel tracks, from the right-hand track's `start` (entered moving in
  * direction start_dir) to its `goal` (arriving moving in goal_dir); the other tracks lie to its
@@ -269,7 +326,12 @@ function RailTestAI::CanTurn(c, d, nd, n)
  *   left after a left turn:  2n tiles (inner track k has 2k fewer, and needs 2 for a U-turn)
  *   right after a right:     2 tiles
  *   at the goal after left:  n tiles
- * Returns [tiles, dirs] for the right-hand track (dirs[i]: direction moved into tiles[i]), or null.
+ * Where the way straight on is blocked (water, a railway, houses, a road junction) the corridor
+ * may bridge it: n parallel bridges up to MAX_BRIDGE tiles long. A bridge starts at least n tiles
+ * after a turn, so the inner tracks have finished their curves, and the corridor runs n + 1 tiles
+ * straight after it (turn state 3) before turning again.
+ * Returns [tiles, dirs] for the right-hand track (dirs[i]: direction moved into tiles[i]; the tiles
+ * under a bridge included), or null. Bridges found are added to this.bridges for every track.
  */
 function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes)
 {
@@ -289,10 +351,23 @@ function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes
 		local lt = k % 4, run = (k / 4) % 16, d = (k / 64) % 4, t = k / 256;
 		nodes++;
 		if (t == goal) {
+			local chain = [];
+			for (local c = k; c != null; c = came_from[c]) chain.insert(0, c);
 			local tiles = [], dirs = [];
-			for (local c = k; c != null; c = came_from[c]) {
-				tiles.insert(0, c / 256);
-				dirs.insert(0, (c / 64) % 4);
+			foreach (c in chain) {
+				local ct = c / 256, cd = (c / 64) % 4;
+				if (tiles.len() > 0 && AIMap.DistanceManhattan(tiles.top(), ct) > 1) {
+					/* A bridge from the tile after the last one to ct, for every track. */
+					local fwd = this.DirOffset(cd), lo = this.DirOffset(this.Left(cd));
+					local head = tiles.top() + fwd;
+					for (local r = 0; r < n; r++) {
+						this.bridges[head + lo * r] <- ct + lo * r;
+						this.bridges[ct + lo * r] <- head + lo * r;
+					}
+					for (local u = head; u != ct; u += fwd) { tiles.append(u); dirs.append(cd); }
+				}
+				tiles.append(ct);
+				dirs.append(cd);
 			}
 			return [tiles, dirs];
 		}
@@ -301,7 +376,7 @@ function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes
 			local nrun = run + 1, nlt = lt;
 			if (nd != d) {
 				local left = nd == this.Left(d);
-				local need = left ? (lt == 1 ? cap : (lt == 0 ? n : 1)) : (lt == 2 ? 2 : 1);
+				local need = lt == 3 ? n + 1 : (left ? (lt == 1 ? cap : (lt == 0 ? n : 1)) : (lt == 2 ? 2 : 1));
 				if (run < need || this.TileKind(t) >= 100) continue;
 				if (!this.CanTurn(t, d, nd, n)) continue;
 				nrun = 1;
@@ -313,13 +388,27 @@ function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes
 			local c = this.SectionCost(nt, nd, n);
 			if (c == null) continue;
 			if (nd != d) c += 3 * n;
-			local nk = ((nt * 4 + nd) * 16 + nrun) * 4 + nlt;
-			local ng = g + c;
-			if ((nk in best) && best[nk] <= ng) continue;
-			best[nk] <- ng;
-			came_from[nk] <- k;
-			/* A little greedy: fewer nodes, paths a little longer than the cheapest. */
-			queue.Insert(nk, ng + AIMap.DistanceManhattan(nt, goal) * n * 2);
+			local moves = [[nt, nrun, nlt, c]];
+			local fwd = this.DirOffset(d);
+			if (nd == d && nt != goal && run >= (lt == 0 ? 0 : n) && this.SectionCost(nt + fwd, d, n) == null) {
+				/* Blocked after nt: the shortest bridge from nt over it. */
+				for (local len = 2; len <= MAX_BRIDGE; len++) {
+					local e = nt + fwd * len;
+					if (e == goal || !this.InMap(e)) break;
+					if (!this.CanBridge(nt, e, d, n)) continue;
+					moves.append([e, 0, 3, c + n * (3 * len + 10)]);
+					break;
+				}
+			}
+			foreach (m in moves) {
+				local nk = ((m[0] * 4 + nd) * 16 + m[1]) * 4 + m[2];
+				local ng = g + m[3];
+				if ((nk in best) && best[nk] <= ng) continue;
+				best[nk] <- ng;
+				came_from[nk] <- k;
+				/* A little greedy: fewer nodes, paths a little longer than the cheapest. */
+				queue.Insert(nk, ng + AIMap.DistanceManhattan(m[0], goal) * n * 2);
+			}
 		}
 	}
 	this.pf_nodes = nodes;
@@ -413,6 +502,20 @@ function RailTestAI::BuildPath(path, from_end, to_end)
 	for (local i = 0; i < path.len(); i++) {
 		local prev = i == 0 ? from_end : path[i - 1];
 		local next = i == path.len() - 1 ? to_end : path[i + 1];
+		if (path[i] in this.bridges) {
+			local e = this.bridges[path[i]];
+			local j = i + AIMap.DistanceManhattan(path[i], e);
+			if (j < path.len() && path[j] == e) {
+				if (this.Bridge(path[i], e)) {
+					for (local u = i; u <= j; u++) this.mine[path[u]] <- true;
+					i = j;
+					continue;
+				}
+				AILog.Info("Bridge failed at " + this.XY(path[i]) + ": " + AIError.GetLastErrorString());
+				this.blocked[path[i]] <- true;
+				return false;
+			}
+		}
 		if (this.Rail(prev, path[i], next)) { this.mine[path[i]] <- true; continue; }
 		AILog.Info("Track failed at " + this.XY(path[i]) + ": " + AIError.GetLastErrorString());
 		this.blocked[path[i]] <- true;
@@ -722,7 +825,18 @@ function RailTestAI::Price(stations, sections)
 		}
 		foreach (paths in sections) {
 			foreach (path in paths) {
-				for (local i = 1; i < path.len() - 1; i++) AIRail.BuildRail(path[i - 1], path[i], path[i + 1]);
+				for (local i = 1; i < path.len() - 1; i++) {
+					if (path[i] in this.bridges) {
+						local e = this.bridges[path[i]];
+						local j = i + AIMap.DistanceManhattan(path[i], e);
+						if (j < path.len() && path[j] == e) {
+							AIBridge.BuildBridge(AIVehicle.VT_RAIL, this.BridgeType(j - i + 1), path[i], e);
+							i = j;
+							continue;
+						}
+					}
+					AIRail.BuildRail(path[i - 1], path[i], path[i + 1]);
+				}
 				signals += path.len() / SIGNAL_GAP;
 			}
 		}
@@ -760,6 +874,8 @@ function RailTestAI::BuildLine(chain, n)
 	this.reserved = {};
 	this.tinfo = {};
 	this.built = [];
+	this.bridges = {};
+	this.bridge_ok = {};
 
 	/* Station sites, each block's columns running from the town before to the town after. */
 	local stations = [];

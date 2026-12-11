@@ -376,8 +376,10 @@ class MqttEcho extends GSController {
   - Lines are named `<A>-<B> Local` and `<A>-<B> Express` (groups), stations `<Town> Central`.
   - Track follows a corridor search: one A* search per section moves a cross-section as wide as the
     line, so the tracks stay parallel, inner tracks turning earlier than outer ones; turns need enough
-    straight run for every track to keep a tile between its curves. No bridges or tunnels, level
-    crossings over straight roads, curves on flat land only. A station site needs a straight run-out
+    straight run for every track to keep a tile between its curves. Where the way ahead is blocked
+    (water, a valley, another railway including its own first line, houses, a road junction) it
+    builds a set of parallel bridges, one per track, up to 12 tiles long, straight for a few tiles
+    either side. No tunnels; level crossings over straight roads; curves on flat land only. A station site needs a straight run-out
     for all tracks. The whole line is planned and priced before anything is built; a tile that fails
     to build is avoided and the section searched again, and a line that can't be finished is removed.
   - Trains standing at the same tile outside a station at two monthly checks are logged as stuck
@@ -450,9 +452,10 @@ Options for `run.sh`, as environment variables:
   get `script.script_max_opcode_till_suspend` 100000 (`SCRIPT_OPCODES`) so the corridor searches
   take game weeks rather than months, and `station.station_spread` is 20 so interchange stations can
   be joined. Planning takes game months: use `SPEED=0` to see the lines run. On the sample map (seed
-  12345), `RAIL_AI=3 RAIL_TRACKS="2 3 4" SPEED=0` gives a double-track Lontborough - Brenfingley -
-  Brenningpool Falls - Mardhattan line, two 3-track lines meeting at Munthill City (Findington -
-  Breningwell, Hadborough - Munthill City) and a 4-track Dinburg - Senley - Fort Franingwell line.
+  12345), `RAIL_AI=3 RAIL_TRACKS="2 3 4" SPEED=0` gives, in 100 seconds, five lines: two double-track
+  lines out of Lontborough (to Mardhattan and to Dronfingfield), two 3-track lines meeting at
+  Breningwell (from Findington and from Tudingville) and a 4-track Lontborough - Brenfingley - Senley
+  line that crosses the first company's line and a river on sets of four bridges.
 - `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
   auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
