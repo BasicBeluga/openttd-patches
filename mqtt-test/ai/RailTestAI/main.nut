@@ -29,10 +29,10 @@
  * feeder bus line to its town centre, with the bus stop joined to the rail station, so cargodist
  * routes passengers town centre -> bus -> train -> train -> bus.
  *
- * Track is laid along paths from an A* search over tiles (orthogonal steps, no bridges or
- * tunnels, level crossings over straight roads). The tracks of a line are searched one after the
- * other, each kept beside the one before it and leaving room for the ones after it. The whole line
- * is planned and priced before anything is built.
+ * Track is laid along a corridor search: one A* search per section moves a cross-section as wide
+ * as the line (orthogonal steps, no bridges or tunnels, level crossings over straight roads,
+ * curves on flat land), and every track is derived from it, inner tracks turning earlier than
+ * outer ones (see FindCorridor). The whole line is planned and priced before anything is built.
  */
 
 const PLATFORM_LEN = 4;
@@ -59,6 +59,8 @@ class RailTestAI extends AIController {
 	built = null;        // tiles built for the line being built, to clear if it fails
 	next_manage = 0;
 	next_line = 0;
+	stopped = null;      // train -> tile, for trains found standing outside a station at the last check
+	overlap = null;      // a tile the tracks of the last corridor found would both use
 	pf_nodes = 0;        // nodes searched by the last FindCorridor that failed
 
 	constructor() {
@@ -70,6 +72,7 @@ class RailTestAI extends AIController {
 		this.mine = {};
 		this.tinfo = {};
 		this.built = [];
+		this.stopped = {};
 	}
 }
 
@@ -159,14 +162,6 @@ function RailTestAI::Layout(n)
 	if (n == 2) return [[true, 0], [false, 0]];
 	if (n == 3) return [[true, EXPRESS], [false, 0], [true, LOCAL]];
 	return [[false, EXPRESS], [true, EXPRESS], [false, LOCAL], [true, LOCAL]];
-}
-
-/* The track a service runs on in one direction. */
-function RailTestAI::RowFor(n, up, service)
-{
-	local layout = this.Layout(n);
-	foreach (r, row in layout) if (row[0] == up && (row[1] == 0 || row[1] == service)) return r;
-	return null;
 }
 
 /* True if one direction has more than one track, so each service needs a waypoint to keep to its own. */
@@ -271,7 +266,7 @@ function RailTestAI::CanTurn(c, d, nd, n)
  * went (0 none, 1 left, 2 right). Turns need room so every track keeps at least a tile between
  * its curves:
  *   left turn first:         n tiles from the start
- *   left after a left turn:  2n - 1 tiles
+ *   left after a left turn:  2n tiles (inner track k has 2k fewer, and needs 2 for a U-turn)
  *   right after a right:     2 tiles
  *   at the goal after left:  n tiles
  * Returns [tiles, dirs] for the right-hand track (dirs[i]: direction moved into tiles[i]), or null.
@@ -280,24 +275,24 @@ function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes
 {
 	this.pf_nodes = 0;
 	if (this.SectionCost(start, start_dir, n) == null || this.SectionCost(goal, goal_dir, n) == null) return null;
-	local cap = 2 * n - 1;
+	local cap = 2 * n;
 	local queue = AIPriorityQueue();
 	local best = {};
 	local came_from = {};
-	local k0 = ((start * 4 + start_dir) * 8) * 4;
+	local k0 = ((start * 4 + start_dir) * 16) * 4;
 	best[k0] <- 0;
 	came_from[k0] <- null;
 	queue.Insert(k0, AIMap.DistanceManhattan(start, goal) * n);
 	local nodes = 0;
 	while (!queue.IsEmpty() && nodes < max_nodes) {
 		local k = queue.Pop();
-		local lt = k % 4, run = (k / 4) % 8, d = (k / 32) % 4, t = k / 128;
+		local lt = k % 4, run = (k / 4) % 16, d = (k / 64) % 4, t = k / 256;
 		nodes++;
 		if (t == goal) {
 			local tiles = [], dirs = [];
 			for (local c = k; c != null; c = came_from[c]) {
-				tiles.insert(0, c / 128);
-				dirs.insert(0, (c / 32) % 4);
+				tiles.insert(0, c / 256);
+				dirs.insert(0, (c / 64) % 4);
 			}
 			return [tiles, dirs];
 		}
@@ -318,7 +313,7 @@ function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes
 			local c = this.SectionCost(nt, nd, n);
 			if (c == null) continue;
 			if (nd != d) c += 3 * n;
-			local nk = ((nt * 4 + nd) * 8 + nrun) * 4 + nlt;
+			local nk = ((nt * 4 + nd) * 16 + nrun) * 4 + nlt;
 			local ng = g + c;
 			if ((nk in best) && best[nk] <= ng) continue;
 			best[nk] <- ng;
@@ -334,15 +329,20 @@ function RailTestAI::FindCorridor(start, start_dir, goal, goal_dir, n, max_nodes
 /*
  * The tiles of every track of a corridor, from its right-hand track's tiles and directions: track
  * k is offset k tiles to the left, turning k tiles earlier on left turns and later on right turns.
- * Returns an array of n tile lists, or null if the tracks would overlap.
+ * Returns an array of n tile lists, or null if the tracks would overlap; then this.overlap is
+ * the first tile used twice.
  */
 function RailTestAI::CorridorTracks(found, n)
 {
+	this.overlap = null;
 	local tiles = found[0], dirs = found[1];
 	local last = tiles.len() - 1;
 	local rows = [tiles];
 	local used = {};
-	foreach (t in tiles) used[t] <- true;
+	foreach (t in tiles) {
+		if (t in used) { this.overlap = t; return null; }
+		used[t] <- true;
+	}
 	for (local k = 1; k < n; k++) {
 		local row = [];
 		local d = dirs[0];
@@ -367,7 +367,7 @@ function RailTestAI::CorridorTracks(found, n)
 			d = nd;
 		}
 		foreach (t in row) {
-			if (t in used) return null;
+			if (t in used) { this.overlap = t; return null; }
 			used[t] <- true;
 		}
 		rows.append(row);
@@ -385,8 +385,21 @@ function RailTestAI::PlanSection(a, b)
 	for (local r = 0; r < n; r++) {
 		foreach (t in [this.Port(a, true, r), this.Port(b, false, r)]) if (t in this.reserved) delete this.reserved[t];
 	}
-	local found = this.FindCorridor(this.Port(a, true, 0), a.al, this.Port(b, false, 0), b.al, n, NODES);
-	local rows = found == null ? null : this.CorridorTracks(found, n);
+	/*
+	 * The search does not see the corridor's own earlier tiles, so a route can loop over itself:
+	 * then the tile where its tracks would meet is kept out and the search tried again.
+	 */
+	local rows = null, found = null, kept_out = [];
+	for (local attempt = 0; attempt < 4 && rows == null; attempt++) {
+		found = this.FindCorridor(this.Port(a, true, 0), a.al, this.Port(b, false, 0), b.al, n, NODES);
+		if (found == null) break;
+		rows = this.CorridorTracks(found, n);
+		if (rows == null) {
+			this.blocked[this.overlap] <- true;
+			kept_out.append(this.overlap);
+		}
+	}
+	foreach (t in kept_out) delete this.blocked[t];
 	if (found != null && rows == null) AILog.Info("Tracks of the route found would overlap");
 	for (local r = 0; r < n; r++) {
 		foreach (t in (rows == null ? [this.Port(a, true, r), this.Port(b, false, r)] : rows[r])) this.reserved[t] <- true;
@@ -500,6 +513,12 @@ function RailTestAI::FindSite(town, kind, al, n, join)
 		local ok = true;
 		foreach (t in this.BlockTiles(st)) {
 			if (!this.InMap(t) || (t in this.reserved) || (t in this.blocked) || !AITile.IsBuildable(t)) { ok = false; break; }
+		}
+		/* Crossovers are curves, which need flat land. */
+		if (ok && st.spec.ladder != null) {
+			for (local i = 0; i < 2 * n - 2 && ok; i++) {
+				for (local row = 0; row < n && ok; row++) ok = AITile.GetSlope(this.P(st, st.spec.ladder + st.spec.inward * i, row)) == AITile.SLOPE_FLAT;
+			}
 		}
 		if (!ok) continue;
 		/* Room for the tracks to run straight out of the station far enough to turn either way. */
@@ -767,10 +786,10 @@ function RailTestAI::BuildLine(chain, n)
 
 	local e = this.Engines();
 	if (e == null) { AILog.Warning("No train engines"); return "fail"; }
-	local cost = this.Price(stations, sections) + 2 * this.TrainPrice(e, LOCAL) + this.TrainPrice(e, EXPRESS);
+	local cost = this.Price(stations, sections) + this.TrainPrice(e, LOCAL) + this.TrainPrice(e, EXPRESS);
 	local can = this.Spendable();
 	AILog.Info("Cost about " + cost + ", can spend " + can);
-	if (cost > can * 9 / 10) return "money";
+	if (cost > can * 97 / 100) return "money";
 
 	/* Build: stations first, so the tracks connect to them. */
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
@@ -843,26 +862,33 @@ function RailTestAI::BuildLine(chain, n)
 	}
 	local stops = "";
 	foreach (i in fast) stops += (stops == "" ? "" : ", ") + names[i];
-	AILog.Info("Line open: " + route + ", " + n + " tracks, " + signals + " signals on the open line; express calls at " + stops);
+	local date = AIDate.GetCurrentDate();
+	AILog.Info(AIDate.GetYear(date) + "-" + AIDate.GetMonth(date) + "-" + AIDate.GetDayOfMonth(date) + ": line open: " + route + ", " + n + " tracks, " + signals + " signals on the open line; express calls at " + stops);
 	foreach (st in stations) if (st.join == null) this.BuildFeeder(st.station);
 	return "ok";
 }
 
 /*
  * Orders for a service calling at the stations with the given indices, up the line and back,
- * going via the waypoint that keeps it to its own track out of each terminus (if any).
+ * going via the waypoint that keeps it to its own track out of each terminus (if any). Before
+ * each terminus a train due for servicing runs on through platform 0 into the depot behind it,
+ * and comes out into that platform: the depots can only be reached from trains arriving there,
+ * so the game's own servicing would not find them.
  */
 function RailTestAI::Orders(line, stations, stops, service)
 {
 	local orders = [];
 	local last = stations.len() - 1;
 	local flags = AIOrder.OF_NON_STOP_INTERMEDIATE;
+	local service_flags = AIOrder.OF_NON_STOP_INTERMEDIATE | AIOrder.OF_SERVICE_IF_NEEDED;
 	foreach (i in stops) {
+		if (i == last) orders.append([stations[last].depot, service_flags]);
 		orders.append([line.ptiles[i], flags]);
 		if (i == 0 && (service in stations[0].wps)) orders.append([stations[0].wps[service], flags]);
 	}
 	if (service in stations[last].wps) orders.append([stations[last].wps[service], flags]);
 	for (local j = stops.len() - 2; j > 0; j--) orders.append([line.ptiles[stops[j]], flags]);
+	orders.append([stations[0].depot, service_flags]);
 	return orders;
 }
 
@@ -953,25 +979,52 @@ function RailTestAI::Running(line, svc)
 
 /*
  * Keep every line running: replace trains lost (to accidents at level crossings), and add trains
- * where passengers pile up, up to a train per station for local services and two per track pair
- * for express ones.
+ * where passengers pile up, up to a train per station for local services and one per track for
+ * express ones, and three per track in all.
  */
 function RailTestAI::ManageLines()
 {
+	this.ReportStuck();
 	foreach (line in this.lines) {
 		local locals = this.Running(line, "L"), expresses = this.Running(line, "E");
+		local e = this.Engines();
+		if (e == null || this.Spendable() < this.TrainPrice(e, EXPRESS)) continue;
 		if (locals < 2) { this.BuildTrain(line, "L"); continue; }
 		if (expresses < 1) { this.BuildTrain(line, "E"); continue; }
 		local waiting = 0;
 		foreach (s in line.stations) if (AIStation.IsValidStation(s)) waiting += AIStation.GetCargoWaiting(s, this.pax);
 		waiting /= line.stations.len();
 		if (waiting < 150) continue;
-		local e = this.Engines();
-		if (e == null || AICompany.GetBankBalance(AICompany.COMPANY_SELF) < this.TrainPrice(e, EXPRESS) * 2) continue;
+		if (locals + expresses >= 3 * line.n) continue; // a terminus has a platform per track: more would queue
+		if (AICompany.GetBankBalance(AICompany.COMPANY_SELF) < this.TrainPrice(e, EXPRESS) * 2) continue;
 		local svc = (expresses * 2 < locals && expresses < line.n) ? "E" : (locals < line.stations.len() + 1 ? "L" : (expresses < line.n ? "E" : null));
 		if (svc == null) continue;
 		if (this.BuildTrain(line, svc) != null) AILog.Info(line.name + ": " + waiting + " waiting per station, added a " + (svc == "E" ? "express" : "local") + " train");
 	}
+}
+
+/*
+ * Log trains standing at the same tile outside a station at two checks in a row (a month
+ * apart): stuck at a signal, or lost. A test of the signalling, and of tools that should spot it.
+ */
+function RailTestAI::ReportStuck()
+{
+	local now = {};
+	foreach (line in this.lines) {
+		foreach (svc, g in line.groups) {
+			if (!AIGroup.IsValidGroup(g)) continue;
+			foreach (v, _ in AIVehicleList_Group(g)) {
+				if (AIVehicle.GetState(v) != AIVehicle.VS_RUNNING || AIVehicle.GetCurrentSpeed(v) > 0) continue;
+				local t = AIVehicle.GetLocation(v);
+				if (AITile.IsStationTile(t)) continue;
+				now[v] <- t;
+				if ((v in this.stopped) && this.stopped[v] == t) {
+					AILog.Warning(AIVehicle.GetName(v) + " stuck at " + this.XY(t) + ", heading for order " + AIOrder.ResolveOrderPosition(v, AIOrder.ORDER_CURRENT));
+				}
+			}
+		}
+	}
+	this.stopped = now;
 }
 
 /* Borrow only what is needed: repay the loan down to a cash reserve. */

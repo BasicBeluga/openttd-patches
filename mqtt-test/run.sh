@@ -12,6 +12,7 @@
 #   RAIL_TRACKS="<n> ..." sets the tracks per line of each company in turn: 2, 3, 4, or 0 for by town size
 #   (default 0; e.g. RAIL_AI=3 RAIL_TRACKS="2 3 4"). Rail companies get a bigger script time slice
 #   (SCRIPT_OPCODES, default 100000 opcodes a tick) and a station spread of 20, for joined interchange stations.
+#   Planning a line takes game months: use SPEED=0 to see lines run.
 # Set SHARING_AI=1 to turn on road infrastructure sharing (with fees paid even in debt) and add a SharingTestAI
 #   company, whose buses link other companies' bus stops in two towns, so it pays them sharing fees.
 #   SHARING_FEE=<money per day> sets the road sharing fee a bus pays per day in another company's station
