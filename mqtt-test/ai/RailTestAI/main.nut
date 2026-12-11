@@ -517,7 +517,10 @@ function RailTestAI::BuildPath(path, from_end, to_end)
 			local j = i + AIMap.DistanceManhattan(path[i], e);
 			if (j < path.len() && path[j] == e) {
 				if (this.Bridge(path[i], e)) {
-					for (local u = i; u <= j; u++) this.mine[path[u]] <- true;
+					/* Only the heads are ours: what the bridge passes over (even our own earlier
+					 * line) must not be reused, or taken up if this attempt is undone. */
+					this.mine[path[i]] <- true;
+					this.mine[e] <- true;
 					i = j;
 					continue;
 				}
@@ -816,8 +819,13 @@ function RailTestAI::ClearBuilt()
 /* Take up our track (or station, depot) on a tile, leaving the road of a level crossing. */
 function RailTestAI::Unbuild(t)
 {
-	if (AIRail.IsLevelCrossingTile(t)) AIRail.RemoveRailTrack(t, AIRail.GetRailTracks(t));
-	else if (AITile.GetOwner(t) == AICompany.ResolveCompanyID(AICompany.COMPANY_SELF)) AITile.DemolishTile(t);
+	if (AIRail.IsLevelCrossingTile(t)) { AIRail.RemoveRailTrack(t, AIRail.GetRailTracks(t)); return; }
+	if (AITile.GetOwner(t) != AICompany.ResolveCompanyID(AICompany.COMPANY_SELF)) return;
+	/* Demolishing one tile of a rail station removes all its platforms: those of another line it is
+	 * joined to as well. Take up just this tile. */
+	if (AIRail.IsRailStationTile(t)) AIRail.RemoveRailStationTileRectangle(t, t, false);
+	else if (AIRail.IsRailWaypointTile(t)) AIRail.RemoveRailWaypointTileRectangle(t, t, false);
+	else AITile.DemolishTile(t);
 }
 
 /* What building the planned stations and tracks would cost, with their signals. */
@@ -1316,7 +1324,7 @@ function RailTestAI::TryOpenAccess()
 	return true;
 }
 
-/* Keep each open access service running with OPEN_TRAINS trains, while its line is there. */
+/* Keep each open access service running, with up to OPEN_TRAINS trains, while its line is there. */
 function RailTestAI::ManageOpenAccess()
 {
 	for (local i = this.open.len() - 1; i >= 0; i--) {
@@ -1331,7 +1339,15 @@ function RailTestAI::ManageOpenAccess()
 		}
 		local e = this.Engines();
 		if (e == null || this.Spendable() < this.TrainPrice(e, LOCAL)) continue;
-		if (this.Running(oa, "O") < OPEN_TRAINS) this.BuildTrain(oa, "O");
+		/* One train; more only while every train over a year old made money last year. */
+		local running = this.Running(oa, "O");
+		if (running == 0) { this.BuildTrain(oa, "O"); continue; }
+		if (running >= OPEN_TRAINS) continue;
+		local paying = true;
+		foreach (v, _ in AIVehicleList_Group(oa.groups.O)) {
+			if (AIVehicle.GetAge(v) < 365 || AIVehicle.GetProfitLastYear(v) <= 0) paying = false;
+		}
+		if (paying && this.BuildTrain(oa, "O") != null) AILog.Info(oa.name + ": paying its way, added a train");
 	}
 	local gone = [];
 	foreach (v, _ in this.selling) {

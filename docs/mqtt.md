@@ -394,8 +394,9 @@ class MqttEcho extends GSController {
   - Open access: with rail infrastructure sharing on (`RAIL_SHARING=1`), once it has a line of its own
     it runs a service on another company's line each year, up to 2 (`<A>-<B> Open Access`). It finds
     other companies' rail depots on the map and follows their track (over bridges) to list the stations
-    in the order a train meets them, buys 2 trains in that company's depot sized to its platforms, and
-    sends them non-stop to every station and back, serviced at that company's depots at both ends. It
+    in the order a train meets them, buys a train in that company's depot sized to its platforms, and
+    sends it non-stop to every station and back, serviced at that company's depots at both ends. A
+    second train follows once every train of the service made money in its last full year. It
     pays the owner the rail sharing fee; with 3 rail companies every company pays and receives fees. A
     service ends, and its trains are sold, if the line's owner goes or sharing is turned off.
   - Its lines, stations and open access services are kept in the save, so it carries on from a loaded game.
@@ -472,10 +473,11 @@ Options for `run.sh`, as environment variables:
   line that crosses the first company's line and a river on sets of four bridges.
 - `RAIL_SHARING=1`: with `RAIL_AI`, turn on rail infrastructure sharing and
   `economy.sharing_payment_in_debt`, so the rail companies run open access trains on each other's lines
-  and pay track fees (`RAIL_SHARING_FEE=<money per day per 1000 tonnes>`, default 100). On the sample
-  map with `RAIL_AI=3 RAIL_TRACKS="2 3 4" RAIL_SHARING=1 SPEED=0` each company serves the other two's
-  lines by 1995 and pays and receives about 13,000 a year in fees. At the default fee the open access
-  trains mostly lose money, as they pay fees for every day on the line.
+  and pay track fees (`RAIL_SHARING_FEE=<money per day per 1000 tonnes>`, default 25; at the game's
+  default of 100 most open access trains lose money). On the sample map with
+  `RAIL_AI=3 RAIL_TRACKS="2 3 4" RAIL_SHARING=1 SPEED=0` each company serves the other two's lines by
+  1995, every company pays and receives fees, and 5 of the 6 services make money (2 trains each); the
+  short 2-station Findington - Munthill City service does not.
 - `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
   auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
