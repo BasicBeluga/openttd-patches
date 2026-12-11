@@ -407,6 +407,9 @@ class MqttEcho extends GSController {
   companies, 76 routes, 376 vehicles), recorded with `ALLOW_MISSING_NEWGRF=1` as its 92 NewGRFs were not
   available. Only the 1 Sep 1969 snapshot and the first days' vehicle events are kept
   (`--until 1969-09-01`): after that its vehicles had stopped.
+- `preview/data.json`: the recording the GitHub Pages site replays (`.github/workflows/pages.yml`
+  publishes `dashboard.html` in preview mode on each push to `jgrpp` that touches it). Preview mode
+  can also be tried locally: `dashboard.html?replay=<url of a .json recording>`.
 
 Options for `run.sh`, as environment variables:
 
