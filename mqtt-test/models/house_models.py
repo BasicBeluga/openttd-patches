@@ -49,27 +49,40 @@ def screen(p):
 
 def sprite_constants():
 	consts = {}
-	for path in ('src/table/sprites.h',):
-		for name, val in re.findall(r'static const (?:SpriteID|PaletteID|uint)\s+(\w+)\s*=\s*([^;]+);', open(os.path.join(REPO, path)).read()):
+	for path in ('src/table/sprites.h', 'src/slope_constants.h'):
+		for name, val in re.findall(r'static (?:const|constexpr) (?:SpriteID|PaletteID|CursorID|uint|uint8_t|uint16_t|uint32_t)\s+(\w+)\s*=\s*([^;]+);', open(os.path.join(REPO, path)).read()):
 			consts[name] = val.strip()
 
+	cache = {}
+
 	def value(name, depth=0):
+		"""The constant's value: integers, other constants, + - * / and parentheses; None if not that."""
+		if name in cache:
+			return cache[name]
 		v = consts.get(name)
-		if v is None or depth > 20:
+		if v is None or depth > 200:
 			return None
-		toks = re.findall(r'0x[0-9A-Fa-f]+|\d+|\w+|[-+]', v)
-		total, sign = 0, 1
-		for t in toks:
-			if t == '+':
-				sign = 1
-			elif t == '-':
-				sign = -1
-			else:
-				n = int(t, 0) if t[0].isdigit() else value(t, depth + 1)
+		v = re.sub(r'/\*.*?\*/|//.*', '', v)
+		out = []
+		for t in re.findall(r'0x[0-9A-Fa-f]+|\d+|\w+|[-+*/()]|\S', v):
+			if t[0].isdigit():
+				out.append(str(int(t, 0)))
+			elif t in '+-*()':
+				out.append(t)
+			elif t == '/':
+				out.append('//')
+			elif re.fullmatch(r'\w+', t):
+				n = value(t, depth + 1)
 				if n is None:
 					return None
-				total += sign * n
-		return total
+				out.append(str(n))
+			else:
+				return None
+		try:
+			cache[name] = int(eval(' '.join(out), {'__builtins__': {}}))  # only numbers and operators here
+		except (SyntaxError, ZeroDivisionError):
+			cache[name] = None
+		return cache[name]
 	return {k: value(k) for k in consts}
 
 
