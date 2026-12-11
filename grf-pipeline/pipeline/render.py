@@ -13,12 +13,15 @@ which is an orthographic camera at 30 degrees elevation looking north, with ZPX 
 pixels for one tile of height. That camera is built here, and checked against the formula above.
 
 For each view the asset is turned by 90 degrees about its footprint centre (camera and sun stay put,
-as they do in game), and these are written at RENDER_ZOOM times normal size:
-	view<N>_beauty.png  shaded RGBA
-	view<N>_albedo.png  each surface's own colour, unlit (textures included), to pick palette ramps by
-	view<N>_id.png      each pixel's material, as a flat colour (see ID_COLOURS)
-	view<N>_shadow.png  (if the asset has ground_shadow) the shadow the asset casts on flat ground, as alpha
-plus meta.json describing where the tile's north corner landed in them.
+as they do in game), and these are written at RENDER_ZOOM times normal size, for each animation frame F
+(just f0 if the asset is not animated):
+	view<N>_f<F>_beauty.png    shaded RGBA
+	view<N>_f<F>_albedo.png    each surface's own colour, unlit (textures included), to pick palette ramps by
+	view<N>_f<F>_emission.png  what glows, and how brightly
+	view<N>_f<F>_id.png        each pixel's material, as a flat colour (see ID_COLOURS)
+	view<N>_f<F>_tile.png      (multi-tile assets) the tile each surface stands over: see tile_socket()
+	view<N>_f<F>_shadow.png    (if the asset has ground_shadow) the shadow the asset casts on flat ground, as alpha
+plus meta.json describing where the north corner of the north tile landed in them.
 """
 
 import json
@@ -233,29 +236,71 @@ def apply_materials(spec):
 	return slots
 
 
-def flat_materials(colour_of):
-	"""Swap every used material for an emission shader; colour_of(mat, nodes, links) returns the socket or
-	colour to emit."""
+def material_sources():
+	"""For every used material, what feeds its base colour and its emission (a socket, or a constant
+	colour), and its emission strength: read once, before the flat passes replace the shaders."""
+	out = {}
 	for mat in bpy.data.materials:
 		if not mat.users:
 			continue
-		was = principled(mat)
-		source = None
-		if was is not None:
-			src = was.inputs['Base Color']
-			source = src.links[0].from_socket if src.links else tuple(src.default_value)
+		bsdf = principled(mat)
+		if bsdf is None:
+			out[mat.name] = ((0.5, 0.5, 0.5), (0, 0, 0), 0.0)
+			continue
+
+		def source(name):
+			if name not in bsdf.inputs:
+				return (0.0, 0.0, 0.0)
+			sock = bsdf.inputs[name]
+			return sock.links[0].from_socket if sock.links else tuple(sock.default_value)[:3]
+		strength = bsdf.inputs['Emission Strength'].default_value if 'Emission Strength' in bsdf.inputs else 0.0
+		out[mat.name] = (source('Base Color'), source('Emission Color'), strength)
+	return out
+
+
+def flat_materials(colour_of):
+	"""Swap every used material for an emission shader. colour_of(mat, node_tree) returns what to emit:
+	a socket, a constant colour, or (socket or colour, strength)."""
+	for mat in bpy.data.materials:
+		if not mat.users:
+			continue
 		mat.use_nodes = True
 		nt = mat.node_tree
-		for n in [n for n in nt.nodes if n.type in ('OUTPUT_MATERIAL', 'BSDF_PRINCIPLED')]:
+		for n in [n for n in nt.nodes if n.type in ('OUTPUT_MATERIAL', 'BSDF_PRINCIPLED', 'EMISSION')]:
 			nt.nodes.remove(n)
 		em = nt.nodes.new('ShaderNodeEmission')
 		out = nt.nodes.new('ShaderNodeOutputMaterial')
 		nt.links.new(em.outputs[0], out.inputs[0])
-		c = colour_of(mat, source)
+		c = colour_of(mat, nt)
+		strength = 1.0
+		if isinstance(c, tuple) and len(c) == 2:
+			c, strength = c
+		em.inputs['Strength'].default_value = strength
 		if isinstance(c, tuple):
 			em.inputs['Color'].default_value = (*c[:3], 1)
 		else:
 			nt.links.new(c, em.inputs['Color'])
+
+
+def tile_socket(nt):
+	"""A colour socket giving the tile a surface stands over: ((x tile + 0.5) / 16, (y tile + 0.5) / 16, 1)
+	from its world position, for the tile pass of multi-tile assets."""
+	geo = nt.nodes.new('ShaderNodeNewGeometry')
+	sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+	nt.links.new(geo.outputs['Position'], sep.inputs[0])
+	comb = nt.nodes.new('ShaderNodeCombineXYZ')
+	for axis in ('X', 'Y'):
+		fl = nt.nodes.new('ShaderNodeMath')
+		fl.operation = 'FLOOR'
+		nt.links.new(sep.outputs[axis], fl.inputs[0])
+		ma = nt.nodes.new('ShaderNodeMath')
+		ma.operation = 'MULTIPLY_ADD'
+		nt.links.new(fl.outputs[0], ma.inputs[0])
+		ma.inputs[1].default_value = 1 / 16
+		ma.inputs[2].default_value = 0.5 / 16
+		nt.links.new(ma.outputs[0], comb.inputs[axis])
+	comb.inputs['Z'].default_value = 1.0
+	return comb.outputs[0]
 
 
 def flat_render_settings(scene):
@@ -297,6 +342,17 @@ def main():
 		views.append({'view': v, 'footprint': [vx, vy], 'size': [w1 * z, h1 * z], 'north': north,
 			'camera_north': [north[0] + cal[0] * z, north[1] + cal[1] * z]})
 
+	# Animation: the model's own (keyframes, or a glTF file's animations), sampled at evenly spaced points
+	# of one cycle. Frame k of n is at start + k * (end - start) / n, so the cycle closes on itself.
+	anim = spec.get('animation')
+	if anim:
+		a, b = anim.get('scene_frames', [scene.frame_start, scene.frame_end + 1])
+		frames = [a + k * (b - a) / anim['frames'] for k in range(anim['frames'])]
+	else:
+		frames = [None]
+	for vi in views:
+		vi['frames'] = [{} for _ in frames]
+
 	def render_views(suffix):
 		cam = None
 		for vi in views:
@@ -307,11 +363,16 @@ def main():
 			if cam is not None:
 				bpy.data.objects.remove(cam)
 			cam = make_camera(scene, vi['size'][0], vi['size'][1], vi['camera_north'], z)
-			vi[suffix] = f'view{v}_{suffix}.png'
-			scene.render.filepath = os.path.join(out, vi[suffix])
-			bpy.ops.render.render(write_still=True)
+			for k, f in enumerate(frames):
+				if f is not None:
+					scene.frame_set(int(math.floor(f)), subframe=f - math.floor(f))
+				name = f'view{v}_f{k}_{suffix}.png'
+				vi['frames'][k][suffix] = name
+				scene.render.filepath = os.path.join(out, name)
+				bpy.ops.render.render(write_still=True)
 		bpy.data.objects.remove(cam)
 
+	sources = material_sources()
 	render_views('beauty')
 
 	shadow = spec.get('ground_shadow')
@@ -335,21 +396,29 @@ def main():
 			o.visible_camera = True
 
 	# Albedo: every surface's own colour, unlit, textures included.
-	flat_materials(lambda mat, source: source if source is not None else (0.5, 0.5, 0.5))
 	flat_render_settings(scene)
 	scene.cycles.samples = 16
+	flat_materials(lambda mat, nt: sources[mat.name][0])
 	render_views('albedo')
 
-	# Material id: flat colours, one sample per pixel and no blur between pixels.
-	flat_materials(lambda mat, source: tuple(ID_COLOURS[slots[mat.name]]) if mat.name in slots else (1.0, 1.0, 1.0))
+	# Emission: what glows (lamps), for the post stage's glow handling.
+	flat_materials(lambda mat, nt: (sources[mat.name][1], sources[mat.name][2]))
+	render_views('emission')
+
+	# Material id, and for multi-tile assets the tile under each surface: flat colours, one sample per
+	# pixel and no blur between pixels, written as they are rather than display-encoded.
 	scene.cycles.samples = 1
 	scene.cycles.pixel_filter_type = 'BOX'
 	scene.cycles.filter_width = 0.01
-	scene.view_settings.view_transform = 'Raw'   # id colours written as they are, not display-encoded
+	scene.view_settings.view_transform = 'Raw'
+	flat_materials(lambda mat, nt: tuple(ID_COLOURS[slots[mat.name]]) if mat.name in slots else (1.0, 1.0, 1.0))
 	render_views('id')
+	if fx * fy > 1:
+		flat_materials(lambda mat, nt: tile_socket(nt))
+		render_views('tile')
 
 	json.dump({'zoom': z, 'zpx': ZPX, 'views': views, 'id_colours': ID_COLOURS,
-		'slots': slots}, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
+		'slots': slots, 'frames': len(frames)}, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
 	print('RENDER_OK', out)
 
 

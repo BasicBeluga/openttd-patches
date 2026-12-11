@@ -7,8 +7,14 @@ From each view's 4x renders it makes:
 	8bpp at 1x zoom: alpha cut to on/off, each pixel drawn from a palette ramp, outline darkened
 	and, for assets with a ground shadow, the shadow at the same zooms (alpha only, see below)
 
-and writes them as one sheet per kind (views side by side) plus <id>_sprites.json: each sprite's
-rectangle in its sheet and its offset from the tile's north corner, which is what nml needs.
+for every animation frame, and cuts each into one sprite per tile of the footprint (multi-tile assets: each
+pixel goes whole to the tile under the surface it shows, from the tile pass). It writes one sheet per kind
+(a row per frame) plus <id>_sprites.json: each sprite's rectangle in its sheet and its offset from its
+tile's north corner, which is what nml needs, in the order frame, view, tile slot (relative_x +
+relative_y * M; slots a turned view lacks hold empty sprites).
+
+Glow (the emission pass): per material `glow` mode, glowing pixels keep their rendered colour (static) or
+go on palette entries the game cycles (fire, blink, lighthouse), in 8bpp and in the 32bpp mask.
 
 Palette ramps (8bpp): each material lists the ramps it may use. A pixel takes the ramp whose colours come
 nearest its unlit colour (the albedo pass: so a textured surface's wood and iron go to different ramps),
@@ -197,29 +203,74 @@ def crop(cover):
 	return xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
 
 
+# Glowing surfaces (the emission pass): 'static' keeps the rendered colour; the others put the pixels on
+# palette entries the game cycles, so they flicker or blink in 8bpp, and in 32bpp too with an animated
+# blitter (the mask points at the cycled entry).
+GLOW_INDICES = {
+	'fire': list(range(0xE8, 0xEF)),   # oil refinery fire: seven oranges and yellows, flickering
+	'blink': [0xF0],                   # radio tower light: red, on and off
+	'lighthouse': [0xF1, 0xF2, 0xF3, 0xF4],  # one of four lit in turn: a running light
+}
+
+
+def apply_glow(spec, slots, emission, rgb, a, rgba, mask, p8):
+	"""Repaint the glowing pixels (emission luminance over the material's glow_threshold)."""
+	lum = ttdpal.luminance(emission)
+	for s, (name, m) in enumerate(spec['materials'].items()):
+		mode = m.get('glow', 'static')
+		sel = (slots == s) & (a > 0) & (lum > m.get('glow_threshold', 0.05))
+		if not sel.any():
+			continue
+		if mode == 'static':
+			if p8 is not None:
+				p8[sel & (p8 > 0)] = ttdpal.nearest_index(rgb[sel & (p8 > 0)])
+			mask[sel] = 0
+			continue
+		idx = np.array(GLOW_INDICES[mode])
+		# Brighter pixels to later (yellower) entries; for fire this also puts neighbours out of step.
+		l = ttdpal.luminance(rgb[sel])
+		t = (l - l.min()) / max(l.max() - l.min(), 1e-6)
+		pick = idx[np.clip(np.rint(t * (len(idx) - 1)).astype(int), 0, len(idx) - 1)]
+		mask[sel] = pick
+		rgba[sel, :3] = 128          # brightness 128: the cycled colour as it is
+		if p8 is not None:
+			on = sel & (p8 > 0)
+			p8[on] = pick[(p8 > 0)[sel]]
+
+
 class Sheet:
-	"""Sprites laid out left to right in one image."""
+	"""Sprites in rows (one per frame), each row left to right."""
 
 	def __init__(self, mode):
-		self.mode, self.items = mode, []
+		self.mode, self.rows = mode, []
 
-	def add(self, arr):
-		x = sum(a.shape[1] + 2 for a in self.items)
-		self.items.append(arr)
+	def add(self, arr, row):
+		while len(self.rows) <= row:
+			self.rows.append([])
+		x = sum(a.shape[1] + 2 for a in self.rows[row])
+		self.rows[row].append(arr)
 		return x
 
+	def row_y(self):
+		ys, y = [], 0
+		for r in self.rows:
+			ys.append(y)
+			y += max(a.shape[0] for a in r) + 2
+		return ys, y
+
 	def save(self, path):
-		w = sum(a.shape[1] + 2 for a in self.items)
-		h = max(a.shape[0] for a in self.items)
+		ys, h = self.row_y()
+		w = max(sum(a.shape[1] + 2 for a in r) for r in self.rows)
 		if self.mode == 'P':
 			img = Image.new('P', (w, h), 0)
 			img.putpalette(ttdpal.PALETTE.flatten().tolist())
 		else:
 			img = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-		x = 0
-		for a in self.items:
-			img.paste(Image.fromarray(a, 'RGBA') if self.mode == 'RGBA' else _pimg(a), (x, 0))
-			x += a.shape[1] + 2
+		for r, y in zip(self.rows, ys):
+			x = 0
+			for a in r:
+				img.paste(Image.fromarray(a, 'RGBA') if self.mode == 'RGBA' else _pimg(a), (x, y))
+				x += a.shape[1] + 2
 		img.save(path)
 
 
@@ -227,6 +278,19 @@ def _pimg(a):
 	img = Image.frombytes('P', (a.shape[1], a.shape[0]), np.ascontiguousarray(a).tobytes())
 	img.putpalette(ttdpal.PALETTE.flatten().tolist())
 	return img
+
+
+def ground_tiles(shape, north, zs, vx, vy, M):
+	"""Per pixel, the tile of the ground point it shows (pixel centre, flat ground), clamped into the
+	footprint: zs = pixels per normal-zoom pixel."""
+	py, px = np.mgrid[0:shape[0], 0:shape[1]]
+	sx = (px + 0.5 - north[0]) / zs
+	sy = (py + 0.5 - north[1]) / zs
+	gx = (sy / 16 - sx / 32) / 2
+	gy = (sy / 16 + sx / 32) / 2
+	tx = np.clip(np.floor(gx), 0, vx - 1).astype(int)
+	ty = np.clip(np.floor(gy), 0, vy - 1).astype(int)
+	return tx + ty * M
 
 
 def main():
@@ -238,52 +302,109 @@ def main():
 	rz = meta['zoom']
 	asset = spec['id']
 	shadows = bool(spec.get('ground_shadow'))
+	fx, fy = spec.get('footprint', [1, 1])
+	M = max(fx, fy)
+	T = M * M                         # sprite slots per view: relative_x + relative_y * M
+	n_frames = meta.get('frames', 1)
 	kinds = [('8bpp', 1, 'P')] + [(k, z, mode) for z in ZOOMS for k, mode in (('32bpp', 'RGBA'), ('mask', 'P'))]
 	if shadows:
 		kinds += [('shadow8', 1, 'P')] + [('shadow32', z, 'RGBA') for z in ZOOMS]
 	sheets = {(k, z): Sheet(mode) for k, z, mode in kinds}
 	sprites = {f'{k}_{z}': [] for k, z, _ in kinds if k != 'mask'}
+	colours = [tuple(c) for c in meta['id_colours'][:len(spec['materials'])]]
 
-	def put(kind, z, arr, cover, north, view, also=None):
+	def put(kind, z, row, arr, cover, north, tag, also=None):
 		x0, y0, x1, y1 = crop(cover)
-		px = sheets[(kind, z)].add(arr[y0:y1, x0:x1])
+		px = sheets[(kind, z)].add(arr[y0:y1, x0:x1], row)
 		if also:
-			sheets[(also[0], z)].add(also[1][y0:y1, x0:x1])
-		sprites[f'{kind}_{z}'].append({'view': view, 'x': px, 'y': 0, 'w': int(x1 - x0), 'h': int(y1 - y0),
-			'xofs': int(x0 - north[0]), 'yofs': int(y0 - north[1])})
+			sheets[(also[0], z)].add(also[1][y0:y1, x0:x1], row)
+		sprites[f'{kind}_{z}'].append(dict(tag, x=px, row=row, w=int(x1 - x0), h=int(y1 - y0),
+			xofs=int(x0 - north[0]), yofs=int(y0 - north[1])))
 
-	for v in meta['views']:
-		beauty = load(os.path.join(rdir, v['beauty']))
-		albedo = load(os.path.join(rdir, v['albedo']))
-		ids = decode_ids(load(os.path.join(rdir, v['id'])), [tuple(c) for c in meta['id_colours'][:len(spec['materials'])]])
-		shadow = load(os.path.join(rdir, v['shadow'])) if shadows else None
-		for z in ZOOMS:
-			b = rz // z
-			rgb, a = box(beauty, b)
-			alb, _ = box(albedo, b)
-			slots = majority(ids, b)
-			north = (v['north'][0] / b, v['north'][1] / b)
-			rgba, mask = shader.to_32bpp(rgb, alb, a, slots)
-			put('32bpp', z, rgba, rgba[..., 3] > 0, north, v['view'], also=('mask', mask))
-			if z == 1:
-				opaque = a >= 0.5
-				put('8bpp', 1, shader.to_8bpp(rgb, alb, slots, opaque), opaque, north, v['view'])
-			if shadows:
-				_, sa = box(shadow, b)
-				sa = np.where(sa > 0.03, sa, 0)
-				s32 = np.zeros(sa.shape + (4,), np.uint8)
-				s32[..., 3] = np.uint8(np.rint(sa * 255))
-				put('shadow32', z, s32, sa > 0, north, v['view'])
+	def put_empty(kind, z, row, tag, masked=False):
+		a = np.zeros((1, 1, 4) if sheets[(kind, z)].mode == 'RGBA' else (1, 1), np.uint8)
+		put(kind, z, row, a, np.ones((1, 1), bool), (0, 0), tag,
+			also=('mask', np.zeros((1, 1), np.uint8)) if masked else None)
+
+	for k in range(n_frames):
+		for v in meta['views']:
+			files = v['frames'][k] if 'frames' in v else v
+			path = lambda p: os.path.join(rdir, files[p])  # noqa: E731
+			vx, vy = v.get('footprint', [1, 1])
+			beauty, albedo = load(path('beauty')), load(path('albedo'))
+			emission = load(path('emission')) if 'emission' in files else None
+			ids = decode_ids(load(path('id')), colours)
+			shadow = load(path('shadow')) if shadows else None
+			# Tile under each surface (from the tile pass), clamped into the footprint: a part that
+			# overhangs the edge stays with the tile it overhangs from.
+			if T > 1:
+				timg = load(path('tile'))
+				tx = np.clip(np.floor(timg[..., 0] * 16), 0, vx - 1).astype(int)
+				ty = np.clip(np.floor(timg[..., 1] * 16), 0, vy - 1).astype(int)
+				tid = np.where(timg[..., 3] > 0, tx + ty * M, -1)
+			else:
+				tid = np.where(beauty[..., 3] > 0, 0, -1)
+			slot_tiles = [(r % M, r // M) for r in range(T)]
+			for z in ZOOMS:
+				b = rz // z
+				rgb, a = box(beauty, b)
+				alb, _ = box(albedo, b)
+				slots = majority(ids, b)
+				# Every pixel goes whole to one tile (its most common one), so the tiles' sprites meet
+				# without a seam; pixels the tile pass missed (soft edges) go by the ground under them.
+				tiles = majority(tid, b)
+				gt = ground_tiles(tiles.shape, (v['north'][0] / b, v['north'][1] / b), z, vx, vy, M)
+				tiles = np.where(tiles < 0, gt, tiles)
+				rgba, mask = shader.to_32bpp(rgb, alb, a, slots)
+				p8 = None
 				if z == 1:
-					cover = sa >= spec['shadow']['cutoff_8bpp']
-					put('shadow8', 1, np.where(cover, 1, 0).astype(np.uint8), cover, north, v['view'])
+					opaque = a >= 0.5
+					p8 = shader.to_8bpp(rgb, alb, slots, opaque)   # outline drawn on the whole image
+				if emission is not None:
+					em, _ = box(emission, b)
+					apply_glow(spec, slots, em, rgb, a, rgba, mask, p8)
+				if shadows:
+					_, sa = box(shadow, b)
+					sa = np.where(sa > 0.03, sa, 0)
+				for r, (rx, ry) in enumerate(slot_tiles):
+					tag = {'frame': k, 'view': v['view'], 'tile': [rx, ry]}
+					if rx >= vx or ry >= vy:
+						put_empty('32bpp', z, k, tag, masked=True)
+						if z == 1:
+							put_empty('8bpp', 1, k, tag)
+						if shadows:
+							put_empty('shadow32', z, k, tag)
+							if z == 1:
+								put_empty('shadow8', 1, k, tag)
+						continue
+					# Offsets are from this tile's own north corner.
+					north = ((v['north'][0] + rz * 32 * (ry - rx)) / b, (v['north'][1] + rz * 16 * (rx + ry)) / b)
+					mine = tiles == r
+					put('32bpp', z, k, rgba, (rgba[..., 3] > 0) & mine, north, tag,
+						also=('mask', np.where(mine, mask, 0).astype(np.uint8)))
+					if z == 1:
+						cov = opaque & mine
+						put('8bpp', 1, k, np.where(cov, p8, 0).astype(np.uint8), cov, north, tag)
+					if shadows:
+						smine = gt == r
+						s32 = np.zeros(sa.shape + (4,), np.uint8)
+						s32[..., 3] = np.uint8(np.rint(np.where(smine, sa, 0) * 255))
+						put('shadow32', z, k, s32, (sa > 0) & smine, north, tag)
+						if z == 1:
+							cover = (sa >= spec['shadow']['cutoff_8bpp']) & smine
+							put('shadow8', 1, k, np.where(cover, 1, 0).astype(np.uint8), cover, north, tag)
 	files = {}
 	for (kind, z), sh in sheets.items():
 		name = f'{asset}_{kind}_{z}x.png'
 		sh.save(os.path.join(gdir, name))
 		files[f'{kind}_{z}'] = name
-	json.dump({'asset': asset, 'files': files, 'sprites': sprites, 'zooms': ZOOMS, 'shadow': shadows},
-		open(os.path.join(gdir, f'{asset}_sprites.json'), 'w'), indent=1)
+		if kind != 'mask':
+			ys, _ = sh.row_y()
+			for s in sprites[f'{kind}_{z}']:
+				s['y'] = ys[s.pop('row')]
+	json.dump({'asset': asset, 'files': files, 'sprites': sprites, 'zooms': ZOOMS, 'shadow': shadows,
+		'frames': n_frames, 'views': len(meta['views']), 'footprint': [fx, fy], 'tile_stride': M,
+		'tiles_per_view': T}, open(os.path.join(gdir, f'{asset}_sprites.json'), 'w'), indent=1)
 	print('POST_OK', gdir)
 
 

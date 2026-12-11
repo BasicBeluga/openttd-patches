@@ -8,7 +8,9 @@
 # every pipeline object next to the biggest town and scrolls there. Writes to grf-pipeline/verify/out/<blitter>/:
 #   game.log         the game's output (NewGRF and script messages)
 #   1x.png           the objects at normal zoom
+#   1x_b.png         the same a moment later (glow on cycled palette entries)
 #   4x.png           zoomed in to 4x (32bpp blitters draw the 4x sprites)
+#   4x_b.png         the same a moment later (animation)
 #   picker.png       the Landscaping > Place Object window, showing the class and object
 #   placed.png       after clicking a tile with that tool, as a player places one (owned by the company)
 set -e
@@ -44,8 +46,10 @@ sleep 3
 shot() { import -window root "$OUT/$1"; echo "wrote $OUT/$1"; }
 key() { xdotool mousemove 640 420 key "$@"; sleep 1.5; }
 shot 1x.png
+sleep 0.2; shot 1x_b.png
 key equal; key equal
 shot 4x.png
+sleep 0.15; shot 4x_b.png   # a few animation frames later: animated objects and glow show a difference
 key minus; key minus
 key l; key p
 shot picker.png

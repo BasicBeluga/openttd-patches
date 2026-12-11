@@ -8,7 +8,7 @@
 	"views": 4,
 	"ground_shadow": true,
 	"materials": {
-		"LanternPost_Mat": {"preset": "textured_wood_iron"}
+		"LanternPost_Mat": {"preset": "textured_wood_iron", "glow": "fire"}
 	},
 	"object": {
 		"class": "3DPL",

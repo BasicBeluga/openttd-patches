@@ -35,15 +35,16 @@ grf {{
 '''
 
 NML_OBJECT = '''
-/* {name}: {nviews} views, 8bpp at normal zoom, 32bpp (with company-colour mask) at 1x, 2x and 4x zoom. */
+/* {name}: {fx}x{fy} tiles, {nviews} views, {nframes} frame(s); 8bpp at normal zoom, 32bpp (with
+   company-colour mask) at 1x, 2x and 4x zoom. Sprite order: {order}. */
 {spritesets}
-spritelayout sl_{id} {{
+{anim_switch}spritelayout sl_{id} {{
 	ground {{ sprite: GROUNDSPRITE_NORMAL; }}
 {shadow_child}	building {{
-		sprite: ss_{id}(view);
+		sprite: ss_{id}({index});
 		recolour_mode: RECOLOUR_REMAP;
 		palette: PALETTE_USE_DEFAULT;
-		xextent: {xext}; yextent: {yext}; zextent: {zext};
+		xextent: 16; yextent: 16; zextent: {zext};
 	}}
 }}
 
@@ -58,12 +59,12 @@ item (FEAT_OBJECTS, obj_{id}) {{
 		remove_cost_multiplier: {rcost};
 		introduction_date: date({year}, 1, 1);
 		end_of_life_date: 0xFFFFFFFF;
-		object_flags: bitmask(OBJ_FLAG_ANYTHING_REMOVE);
+		object_flags: bitmask({flags});
 		height: {height};
 		num_views: {nviews};
-	}}
+{anim_props}	}}
 	graphics {{
-		default: sl_{id};
+{anim_cb}		default: sl_{id};
 	}}
 }}
 '''
@@ -71,10 +72,22 @@ item (FEAT_OBJECTS, obj_{id}) {{
 # A ground child sprite (before any building sprite) is drawn on the tile's ground at its north corner.
 # The transparent recolour darkens the ground under it, as the game's own shadows do.
 NML_SHADOW_CHILD = '''	childsprite {{
-		sprite: ss_{id}_shadow(view);
+		sprite: ss_{id}_shadow({index});
 		recolour_mode: RECOLOUR_TRANSPARENT;
 		palette: PALETTE_TRANSPARENT;
 	}}
+'''
+
+
+# Animated objects: every tile starts its animation when built (each tile animates on its own, but they all
+# start on the same tick and step on the same ticks, so they stay in step) and loops through the frames.
+NML_ANIM_SWITCH = '''switch (FEAT_OBJECTS, SELF, sw_{id}_anim_control, 0) {{
+	return CB_RESULT_START_ANIMATION;
+}}
+'''
+NML_ANIM_PROPS = '''		animation_info: [ANIMATION_LOOPING, {nframes}];
+		animation_speed: {speed};
+		animation_triggers: bitmask(ANIM_TRIGGER_OBJ_BUILT);
 '''
 
 
@@ -134,16 +147,40 @@ def spriteset(name, sp, kind8, kind32, masked):
 	return '\n'.join(out)
 
 
+def sprite_index(sp):
+	"""The NML expression for a tile's sprite: post.py writes them frame by frame, view by view, and
+	per view one slot per tile at relative_x + relative_y * M (M the footprint's longer side; slots for
+	tiles a narrow view lacks hold empty sprites)."""
+	nv, t, m = sp['views'], sp['tiles_per_view'], sp['tile_stride']
+	terms, order = [], []
+	if sp['frames'] > 1:
+		terms.append(f'animation_frame * {nv * t}')
+		order.append('frame')
+	terms.append(f'view * {t}' if t > 1 else 'view')
+	order.append('view')
+	if t > 1:
+		terms.append(f'relative_x + relative_y * {m}')
+		order.append('tile')
+	return ' + '.join(terms), ', '.join(order)
+
+
 def nml_for(spec, sp):
 	ob = spec['object']
 	fx, fy = spec['footprint']
+	index, order = sprite_index(sp)
+	animated = sp['frames'] > 1
+	flags = ['OBJ_FLAG_ANYTHING_REMOVE'] + (['OBJ_FLAG_ANIMATED'] if animated else [])
 	sets = [spriteset(f'ss_{spec["id"]}', sp, '8bpp', '32bpp', True)]
 	if sp.get('shadow'):
 		sets.append(spriteset(f'ss_{spec["id"]}_shadow', sp, 'shadow8', 'shadow32', False))
 	return NML_OBJECT.format(
 		name=spec['name'], id=spec['id'], id_up=spec['id'].upper(), nviews=spec['views'],
-		spritesets='\n'.join(sets), shadow_child=NML_SHADOW_CHILD.format(id=spec['id']) if sp.get('shadow') else '',
-		xext=16 * fx, yext=16 * fy, zext=min(255, int(16 * spec['max_height'] * 1.6)),
+		spritesets='\n'.join(sets), shadow_child=NML_SHADOW_CHILD.format(id=spec['id'], index=index) if sp.get('shadow') else '',
+		zext=min(255, int(16 * spec['max_height'] * 1.6)), index=index, order=order, nframes=sp['frames'],
+		flags=', '.join(flags),
+		anim_switch=NML_ANIM_SWITCH.format(id=spec['id']) if animated else '',
+		anim_props=NML_ANIM_PROPS.format(nframes=sp['frames'], speed=spec['animation'].get('speed', 2)) if animated else '',
+		anim_cb=f'\t\tanim_control: sw_{spec["id"]}_anim_control;\n' if animated else '',
 		cls=ob['class'], fx=fx, fy=fy, bcost=ob['build_cost_multiplier'], rcost=ob['remove_cost_multiplier'],
 		year=ob['introduction_year'], height=ob['height'])
 

@@ -25,7 +25,7 @@ from ogfx_ref import ttdpal  # noqa: E402
 
 GFX = os.path.join(HERE, '..', 'out', 'gfx')
 REFERENCES = [(1452, 'house'), (1460, 'house'), (1440, 'house'), (2602, 'lighthouse'), (2601, 'transmitter')]
-CELL_W, CELL_H, NORTH_Y = 80, 125, 88      # one tile per cell; the tile's north corner at (CELL_W/2, NORTH_Y)
+CELL_H, NORTH_Y = 160, 88      # one view per cell, as wide as its footprint; the north tile's north corner at NORTH_Y
 SCALE = 3
 
 
@@ -49,14 +49,25 @@ def darken(rgb, cover):
 
 
 class Cell:
-	def __init__(self):
-		g, gx, gy = ogfx_ref.sprite(ogfx_ref.FLAT_GRASS)
-		self.rgb = np.zeros((CELL_H, CELL_W, 3))
+	"""One view of an object on grass: footprint (vx, vy) tiles, sprites placed from a tile's north corner."""
+
+	def __init__(self, footprint=(1, 1)):
+		vx, vy = footprint
+		self.w = 32 * (vx + vy) + 16
+		self.nx = 8 + 32 * vx            # the north tile's north corner
+		self.rgb = np.zeros((CELL_H, self.w, 3))
 		self.rgb[:] = (40, 40, 40)
-		self.blit_index(g, gx, gy)
+		self.at = (0, 0)
+		g, gx, gy = ogfx_ref.sprite(ogfx_ref.FLAT_GRASS)
+		for tx in range(vx):
+			for ty in range(vy):
+				self.at = (tx, ty)
+				self.blit_index(g, gx, gy)
+		self.at = (0, 0)
 
 	def _box(self, h, w, xofs, yofs):
-		x0, y0 = CELL_W // 2 + xofs, NORTH_Y + yofs
+		tx, ty = self.at
+		x0, y0 = self.nx + 32 * (ty - tx) + xofs, NORTH_Y + 16 * (tx + ty) + yofs
 		return slice(y0, y0 + h), slice(x0, x0 + w)
 
 	def blit_index(self, idx, xofs, yofs):
@@ -85,29 +96,49 @@ def asset_cells(sp, colour, depth):
 	files = {k: np.array(Image.open(os.path.join(GFX, f)).convert('RGBA' if '32' in k and 'shadow8' not in k else 'P')) for k, f in sp['files'].items() if k.endswith('_1')}
 	masks = np.array(Image.open(os.path.join(GFX, sp['files']['mask_1'])))
 	cells = []
-	for i, s in enumerate(sp['sprites']['8bpp_1']):
-		c = Cell()
-		if sp.get('shadow'):
-			if depth == 8:
-				sh = sp['sprites']['shadow8_1'][i]
-				c.shadow(cut(files['shadow8_1'], sh) != 0, sh['xofs'], sh['yofs'])
-			else:
-				sh = sp['sprites']['shadow32_1'][i]
-				c.shadow(None, sh['xofs'], sh['yofs'], cut(files['shadow32_1'], sh)[..., 3].astype(float))
-		if depth == 8:
-			c.blit_index(remap_cc(cut(files['8bpp_1'], s), colour), s['xofs'], s['yofs'])
-		else:
-			t = sp['sprites']['32bpp_1'][i]
-			rgba = cut(files['32bpp_1'], t).astype(float)
-			m = cut(masks, t)
-			# Masked pixels: the owner's colour for the mask entry, times brightness / 128.
-			sel = m != 0
-			pal = ttdpal.PALETTE[remap_cc(m, colour)].astype(float)
-			bright = rgba[..., :3].max(-1)
-			rgba[..., :3] = np.where(sel[..., None], adjust_brightness(pal, bright), rgba[..., :3])
-			c.blit_rgba(rgba, t['xofs'], t['yofs'])
+	n_views, per_view = sp.get('views', 4), sp.get('tiles_per_view', 1)
+	for v in range(n_views):
+		# Frame 0; the view's tiles back to front (shadows first, as the game draws ground first).
+		fx, fy = sp.get('footprint', [1, 1])
+		vx, vy = (fx, fy) if v % 2 == 0 else (fy, fx)
+		mine = [i for i in range(v * per_view, (v + 1) * per_view)
+			if (lambda t: t[0] < vx and t[1] < vy)(sp['sprites']['8bpp_1'][i].get('tile', [0, 0]))]
+		mine.sort(key=lambda i: sum(sp['sprites']['8bpp_1'][i].get('tile', [0, 0])))
+		c = Cell((vx, vy))
+		for i in mine:
+			c.at = tuple(sp['sprites']['8bpp_1'][i].get('tile', [0, 0]))
+			draw_shadow(c, sp, files, i, depth)
+		for i in mine:
+			c.at = tuple(sp['sprites']['8bpp_1'][i].get('tile', [0, 0]))
+			draw_sprite(c, sp, files, masks, i, colour, depth)
 		cells.append(c)
 	return cells
+
+
+def draw_shadow(c, sp, files, i, depth):
+	if sp.get('shadow'):
+		if depth == 8:
+			sh = sp['sprites']['shadow8_1'][i]
+			c.shadow(cut(files['shadow8_1'], sh) != 0, sh['xofs'], sh['yofs'])
+		else:
+			sh = sp['sprites']['shadow32_1'][i]
+			c.shadow(None, sh['xofs'], sh['yofs'], cut(files['shadow32_1'], sh)[..., 3].astype(float))
+
+
+def draw_sprite(c, sp, files, masks, i, colour, depth):
+	s = sp['sprites']['8bpp_1'][i]
+	if depth == 8:
+		c.blit_index(remap_cc(cut(files['8bpp_1'], s), colour), s['xofs'], s['yofs'])
+	else:
+		t = sp['sprites']['32bpp_1'][i]
+		rgba = cut(files['32bpp_1'], t).astype(float)
+		m = cut(masks, t)
+		# Masked pixels: the owner's colour for the mask entry, times brightness / 128.
+		sel = m != 0
+		pal = ttdpal.PALETTE[remap_cc(m, colour)].astype(float)
+		bright = rgba[..., :3].max(-1)
+		rgba[..., :3] = np.where(sel[..., None], adjust_brightness(pal, bright), rgba[..., :3])
+		c.blit_rgba(rgba, t['xofs'], t['yofs'])
 
 
 def main():
@@ -128,14 +159,15 @@ def main():
 		rows.append((f'{sp["asset"]} 8bpp', asset_cells(sp, args.colour, 8)))
 		rows.append((f'{sp["asset"]} 32bpp', asset_cells(sp, args.colour, 32)))
 	label_w = 110
-	ncol = max(len(r[1]) for r in rows)
-	img = Image.new('RGB', (label_w + ncol * CELL_W * SCALE, len(rows) * CELL_H * SCALE), (40, 40, 40))
+	img = Image.new('RGB', (label_w + max(sum(c.w for c in r[1]) for r in rows) * SCALE, len(rows) * CELL_H * SCALE), (40, 40, 40))
 	d = ImageDraw.Draw(img)
 	for r, (label, cells) in enumerate(rows):
 		d.text((6, r * CELL_H * SCALE + CELL_H * SCALE // 2), label, fill=(230, 230, 230))
-		for k, c in enumerate(cells):
-			tile = Image.fromarray(np.uint8(np.clip(c.rgb, 0, 255))).resize((CELL_W * SCALE, CELL_H * SCALE), Image.NEAREST)
-			img.paste(tile, (label_w + k * CELL_W * SCALE, r * CELL_H * SCALE))
+		x = label_w
+		for c in cells:
+			tile = Image.fromarray(np.uint8(np.clip(c.rgb, 0, 255))).resize((c.w * SCALE, CELL_H * SCALE), Image.NEAREST)
+			img.paste(tile, (x, r * CELL_H * SCALE))
+			x += c.w * SCALE
 	img.save(args.o)
 	print('wrote', os.path.abspath(args.o))
 
