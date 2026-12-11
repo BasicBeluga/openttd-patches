@@ -93,6 +93,12 @@ A snapshot of the whole map, retained so a viewer that connects later gets it. J
 - `industry_gfx` and `station_gfx`, both `true`: industry tiles carry their tile graphics in `extra`, and station tiles theirs in the high nibble of `detail`.
 - `airport_gfx`, `water_gfx` and `rail_signals`, all `true`: airport tiles carry the high four bits of their tile graphics in the high nibble of `extra`; ship depots and locks carry their part and direction in `detail`; rail tiles with signals carry which signals are present in the high nibble of `extra`. On those tiles the owner is a company, so it fits in the low nibble (an airport left without one has 15).
 - `signal_side_right`: whether signals stand on the right of the track (the game setting).
+- `signal_data`: per rail tile with signals, two numbers: the tile's index, then its signals. Bits 0–3 say
+  which are green (as the present bits in `extra`); bits 4–7 give the type (bits 0–2: block, entry, exit,
+  combo, path, one-way path, programmable, no-entry) and variant (bit 3, semaphore) of the signals on the
+  track that uses present bits 2–3 (X, Y, upper or left), bits 8–11 those on the track that uses bits 0–1
+  (lower or right). Light changes as trains pass, so it is as of the snapshot.
+- `hq_size`, `true`: company headquarters tiles carry the headquarters' size (0–4) in the high bits of `extra`.
 
 Snapshots from before these fields were added lack them; there, those bits are 0.
 
@@ -113,7 +119,7 @@ Snapshots from before these fields were added lack them; there, those bits are 0
 | 20 | road depot | entrance direction | owner |
 | 21 | station | type (bits 0–3): rail, airport, truck, bus, oil rig, dock, buoy, rail waypoint, road waypoint; tile graphics (bits 4–7; a NewGRF rail station or waypoint layout as the plain platform of its axis; for airports the low four bits, a NewGRF airport tile as the tile it substitutes) | owner; for airports, the high four bits of the tile graphics in the high nibble |
 | 22, 23 | tunnel entrance, bridge head | transport type (bits 0–1), direction (bits 2–3) | owner |
-| 24 | object | object type (transmitter, lighthouse, statue, owned land, HQ, then NewGRF objects) | owner |
+| 24 | object | object type (transmitter, lighthouse, statue, owned land, HQ, then NewGRF objects) | owner; for HQ, its size (0–4) in the high nibble |
 
 Owners are company ids, 15 for a town and 16 for none.
 
@@ -195,13 +201,17 @@ file the option is hidden.
   sprite, unprojected onto the tile and laid over the terrain whatever its slope, and lit by the
   slope. Coasts, rivers flowing down a slope and tunnel entrances have the sprite of their slope,
   unprojected onto the slope itself. Canals have dikes along the edges and corners without water
-  next to them, as `DrawWaterEdges` draws them.
+  next to them, as `DrawWaterEdges` draws them; rivers have OpenGFX's banks there the same way, on
+  the flat and down a slope.
 - **Rail and road.** Every combination of track pieces is composed as `DrawTrackBits` does (one
   combined sprite for a single piece or two parallel ones, else the junction ground with each piece
   over it); roads have grass verges, pavement for town roads, or snow above the snow line; level
-  crossings get theirs too. Tram track is drawn over the road (or on its own); track that leaves
-  the road, which is rare, stays a line. Signals stand where `DrawSignals` puts them, as a green
-  electric block signal whatever their kind (needs `rail_signals`).
+  crossings get theirs too. Tram track on its own has its bed on grass; on a tile with road its
+  rails are drawn over the road, as `DrawRoadOverlays` does, so track that leaves the road shows
+  too. Signals stand where `DrawSignals` puts them (needs `rail_signals`), each with the sprite of
+  its type, variant and light from `signal_data` (older snapshots: green electric block signals).
+  JGRPP's programmable signals are drawn as combo signals and no-entry signals as red block
+  signals, since OpenGFX has no sprites for them.
 - **Trees.** Each tree is its fully grown sprite on two crossed upright quads with its transparent
   pixels kept; the tile's hash picks the layout of sprites and positions as `DrawTreeTileOverlay`
   does.
@@ -213,8 +223,8 @@ file the option is hidden.
   road stops, road waypoints, docks, buoys, train, road and ship depots, locks, transmitters,
   lighthouses, statues, owned land and company headquarters are built from the game's sprite
   layouts: the ground sprite, and each part fitted with a box in its bounding box. Parts the game
-  draws in the owner's colour take that company's colour. The snapshot does not say how big a
-  headquarters is, so all are drawn medium-sized. Stations need `station_gfx`, airports
+  draws in the owner's colour take that company's colour. Headquarters have their size from
+  `hq_size` (older snapshots draw them medium-sized). Stations need `station_gfx`, airports
   `airport_gfx`, ship depots and locks `water_gfx`; older snapshots keep blocks.
 - **Bridges.** Each middle tile is the sprite of its piece (as `CalcBridgePiece` picks it) on
   three planes, with see-through parts kept: the deck, the railing behind it and the side below
@@ -225,14 +235,15 @@ Seen from afar, the coarser levels of detail use each texture's and model's mean
 map looks the same as you zoom out. `mqtt-test/models/tile_models.py` makes the file, from the same
 OpenGFX checkout as the houses (it uses `house_models.py` for the model fitting). It reads the
 base set and the extra set (`ogfxe_extra.pnml`, for shores, airports, drive-through stops, road
-waypoints, signals, trams, canals and locks), placing each extra block where OpenTTD loads it:
+waypoints, signals, trams, canals, locks and river banks), placing each extra block where OpenTTD
+loads it (river banks are a NewGRF feature there, read from their `spriteset`s):
 
 ```bash
 python3 mqtt-test/models/tile_models.py /tmp/opengfx --preview /tmp/tile-preview
 ```
 
-The atlas is 2048×4096 (an 8-bit PNG and a mask marking transparent and company-coloured texels,
-about 680 kB together); the file is about 1.5 MB. Textures have 4 texels of border and the view
+The atlas is 4096×4096 (an 8-bit PNG and a mask marking transparent and company-coloured texels,
+about 1.1 MB together); the file is about 2.6 MB. Textures have 4 texels of border and the view
 uses at most three mipmap levels, so tiles do not bleed into their neighbours in the atlas.
 
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three

@@ -9,12 +9,13 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
 - Ground: grass (by density), rough land, rocks, farm fields, snow or desert (by density) and water,
   from the flat ground sprites (src/clear_cmd.cpp, src/table/clear_land.h). Each is unprojected onto the
   tile, so the 3D view lays it over the terrain whatever the slope. Shores, water on slopes and tunnel
-  entrances are unprojected onto their slope instead; canals get the dikes DrawWaterEdges draws.
+  entrances are unprojected onto their slope instead; canals get the dikes DrawWaterEdges draws, rivers
+  the extra set's banks in the same places.
 - Rail: every combination of the six track pieces on a flat tile, composed as DrawTrackBits does: one
   combined track and ballast sprite for one piece or two parallel ones, else the junction ground with each
-  piece drawn over it. Level crossings for both axes, and a signal per facing.
+  piece drawn over it. Level crossings for both axes, and a signal per type, variant, facing and light.
 - Road: every combination of the four road halves (src/table/road_land.h), with grass verges, town pavement
-  or snow, as DrawRoadBits does, and tram track along it or on its own.
+  or snow, as DrawRoadBits does, and tram track on its own or as rails to draw over the road.
 - Trees: each tree sprite (fully grown) on two crossed upright quads, with its transparent pixels kept,
   for every tree layout in src/table/tree_land.h.
 - Industries: every original industry tile (src/table/industry_land.h, complete stage) as a textured box
@@ -28,7 +29,7 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
   unprojected onto the deck and the railings with transparent pixels kept; ramps rise over the head tile.
 
 Sprites come from the base set and the extra set (ogfxe_extra.pnml), whose blocks go where OpenTTD's
-Action 5 handling puts them (src/newgrf/newgrf_act5.cpp).
+Action 5 handling puts them (src/newgrf/newgrf_act5.cpp); river banks are NewGRF spritesets there.
 
 The result is one JavaScript file with a texture atlas (an 8-bit PNG and a mask: transparent, opaque, or opaque
 in the company colour) and the ground texture coordinates and model triangles.
@@ -174,15 +175,19 @@ def composite(images, layers):
 	return out, (x0, y0)
 
 
-def ground_entry(images, atlas, layers):
-	"""Atlas texture coordinates [u, v] of the tile's corners N, W, S, E for these ground sprites, or None."""
+def ground_entry(images, atlas, layers, overlay=False):
+	"""Atlas texture coordinates [u, v] of the tile's corners N, W, S, E for these ground sprites, or None.
+	An overlay keeps its transparent texels, to be drawn over another ground texture."""
 	c = composite(images, layers)
 	if c is None:
 		return None
 	idx, origin = c
 	tex, uv = hm.face_texture(FLAT_FACE, idx, origin)
-	tex = hm.fill_holes(tex)
-	ox, oy = atlas.add(tex)
+	if overlay:
+		ox, oy = atlas.add(tex, tex != 0)
+	else:
+		tex = hm.fill_holes(tex)
+		ox, oy = atlas.add(tex)
 	return [round(float(v), 2) for k in range(4) for v in (ox + uv[k][0], oy + uv[k][1])], tex
 
 
@@ -234,9 +239,21 @@ ORIGINAL_SHORES = {1: 1, 2: 2, 6: 3, 0: 4, 4: 6, 3: 8, 7: 9, 5: 12}  # SPR_ORIGI
 SHORE_OF_SLOPE = [0, 1, 2, 3, 4, 16, 6, 7, 8, 9, 17, 11, 12, 13, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 10, 15]
 
 
-def add_extra(table, extra, c):
+# River banks are NewGRF canal-feature graphics in the extra set (WF_RIVERBANKS), not at a fixed sprite number:
+# put each climate's set here. Its layout is DrawWaterEdges': 12 sprites (4 edges, 4 outer corners, 4 inner
+# corners) for flat ground, then 12 more for each slope (SE, NE, SW, NW).
+RIVERBANK_BASE = 1 << 20
+RIVERBANK_SETS = ('set_riverbank_temperate', 'set_riverbank_arctic', 'set_riverbank_tropical', 'set_riverbank_toyland')
+RIVER_SLOPE_EDGES = {6: 12, 12: 24, 3: 36, 9: 48}  # tileh: edges offset, as DrawRiverWater picks it
+
+
+def add_extra(table, extra, c, climate):
 	"""Put the extra set's sprites into a climate's sprite table where OpenTTD loads them."""
+	for n, sp in enumerate(extra.get('SPRITESETS', {}).get(RIVERBANK_SETS[climate], [])):
+		table[RIVERBANK_BASE + n] = sp
 	for kind, sprites in extra.items():
+		if kind == 'SPRITESETS':
+			continue
 		if kind == 'COAST_TILES_BASEGFX':
 			for n, sp in sprites.items():
 				table[c['SPR_SHORE_BASE'] + SHORE_SLOTS[n]] = sp
@@ -284,8 +301,8 @@ def build_ground(images, atlas, c, consts_arrays):
 	grass, snow, farmland, rough = consts_arrays
 	out, texs = {}, {}
 
-	def put(name, layers):
-		e = ground_entry(images, atlas, layers)
+	def put(name, layers, overlay=False):
+		e = ground_entry(images, atlas, layers, overlay)
 		if e is not None:
 			out[name], texs[name] = e
 	for d in range(4):
@@ -305,16 +322,11 @@ def build_ground(images, atlas, c, consts_arrays):
 		put(f'road{bits}', [(base, 0)])
 		put(f'roadp{bits}', [(base - NUM_SLOPES, 0)])
 		put(f'roads{bits}', [(base + NUM_SLOPES, 0)])
-	# Tram track: on its own (on grass), or along town and plain road, as DrawRoadOverlays draws it.
+	# Tram track, as DrawRoadOverlays draws it: on its own, the track with its bed (tramg); on a tile with road,
+	# the rails alone over the road (tramo, an overlay that keeps its transparent texels).
 	for t in range(1, 16):
-		over = (c['SPR_TRAMWAY_OVERLAY'] + ROAD_OFFSETS[t], 0)
-		put(f'tramg{t}', [(c['SPR_TRAMWAY_TRAM'] + ROAD_OFFSETS[t], 0), over])
-		for bits in range(1, 16):
-			if t & ~bits:
-				continue  # track off the road is rare: the 3D view draws those with lines
-			base = c['SPR_ROAD_Y'] + ROAD_OFFSETS[bits]
-			put(f'road{bits}t{t}', [(base, 0), over])
-			put(f'roadp{bits}t{t}', [(base - NUM_SLOPES, 0), over])
+		put(f'tramg{t}', [(grass[3], 0), (c['SPR_TRAMWAY_TRAM'] + ROAD_OFFSETS[t], 0)])
+		put(f'tramo{t}', [(c['SPR_TRAMWAY_OVERLAY'] + ROAD_OFFSETS[t], 0)], overlay=True)
 	for axis in range(2):  # rail axis
 		base = c['SPR_CROSSING_OFF_X_RAIL'] + axis
 		put(f'cross{axis}', [(base, 0)])
@@ -328,16 +340,26 @@ def build_ground(images, atlas, c, consts_arrays):
 	# Canals: water with dikes on the edges without water next to them, as DrawWaterEdges draws them.
 	# canal{wa}_{inner}: wa has a bit per edge with water (NE, SE, SW, NW); inner a bit per corner (E, S, W, N)
 	# where both edges have water but the tile across the corner does not.
+	def edges(base, wa, inner):
+		return ([(base + k, 0) for k in range(4) if not wa >> k & 1] +
+			[(base + 4 + k, 0) for k, m in enumerate((3, 6, 12, 9)) if not wa & m] +
+			[(base + 8 + k, 0) for k in range(4) if inner >> k & 1])
 	dikes = c['SPR_CANAL_DIKES_BASE']
+	banks = RIVERBANK_BASE in images.table
 	for wa in range(16):
 		pairs = [k for k, m in enumerate((3, 6, 12, 9)) if wa & m == m]
 		for sub in range(1 << len(pairs)):
 			inner = sum(1 << k for j, k in enumerate(pairs) if sub >> j & 1)
-			layers = [(c['SPR_FLAT_WATER_TILE'], 0)]
-			layers += [(dikes + k, 0) for k in range(4) if not wa >> k & 1]
-			layers += [(dikes + 4 + k, 0) for k, m in enumerate((3, 6, 12, 9)) if not wa & m]
-			layers += [(dikes + 8 + k, 0) for k in range(4) if inner >> k & 1]
-			put(f'canal{wa}_{inner}', layers)
+			put(f'canal{wa}_{inner}', [(c['SPR_FLAT_WATER_TILE'], 0)] + edges(dikes, wa, inner))
+			# Rivers: the same, with the extra set's banks. river0_0 would be a pond; flat water is the fallback.
+			if banks and wa:
+				put(f'river{wa}_{inner}', [(c['SPR_FLAT_WATER_TILE'], 0)] + edges(RIVERBANK_BASE, wa, inner))
+	# Banks of a river flowing down a slope (river{tileh}s{wa}; inner corners are left out there).
+	for tileh, name in ((9, 'SPR_WATER_SLOPE_Y_DOWN'), (3, 'SPR_WATER_SLOPE_X_UP'), (6, 'SPR_WATER_SLOPE_Y_UP'), (12, 'SPR_WATER_SLOPE_X_DOWN')):
+		for wa in range(16) if banks else ():
+			e = ground_entry_sloped(images, atlas, [(c[name], 0)] + edges(RIVERBANK_BASE + RIVER_SLOPE_EDGES[tileh], wa, 0), slope_corners(tileh))
+			if e is not None:
+				out[f'river{tileh}s{wa}'], texs[f'river{tileh}s{wa}'] = e
 	# Tunnel entrances (rail, road; by direction): the rear sprite on the slope, the portal's front over it as drawn
 	# at the tile's south corner. The tile rises towards the tunnel.
 	front_at = tuple(int(v) for v in hm.screen((15, 15, 0)))
@@ -753,7 +775,7 @@ def main():
 	tables = ogfx.load_climates(args.ogfx, os.path.join(REPO, 'src/table/landscape_sprite.h'))
 	for climate in range(4):
 		tables[climate] = dict(tables[climate])
-		add_extra(tables[climate], ogfx.load_extra(args.ogfx, climate), consts)
+		add_extra(tables[climate], ogfx.load_extra(args.ogfx, climate), consts, climate)
 	images = {c: hm.SpriteImages(args.ogfx, tables[c]) for c in range(4)}
 	atlas = MaskedAtlas()
 	arrays = (array_values('src/table/clear_land.h', '_clear_land_sprites_grass', consts),
@@ -850,14 +872,20 @@ def main():
 			tris = layout_model(images, atlas, ground, gcc, seq)
 			out.append(add_model(tris, None) if tris else -1)
 		return out
-	# Signals: a green electric block signal per facing (SignalOffsets: to SW, NE, SE, NW, E, W, S, N), upright.
+	# Signals, upright, as DrawSingleSignal picks the sprite: by type (block, entry, exit, combo, path, one-way
+	# path), variant (electric, semaphore), facing (SignalOffsets: to SW, NE, SE, NW, E, W, S, N) and light
+	# (red, green). JGRPP's programmable and no-entry signals have sprites of their own, not in OpenGFX.
 	signals = []
 	for climate in range(4):
 		row = []
-		for image in range(8):
-			sid = consts['SPR_ORIGINAL_SIGNALS_BASE'] + image * 2 + 1
-			tris, col = tree_model(images[climate], atlas, sid, 0, {})
-			row.append(add_model(tris, None) if tris else -1)
+		for kind in range(12):
+			sig_type, variant = kind >> 1, kind & 1
+			for image in range(8):
+				for state in range(2):
+					base = consts['SPR_ORIGINAL_SIGNALS_BASE'] if sig_type == 0 and variant == 0 else consts['SPR_SIGNALS_BASE'] - 16
+					sid = base + sig_type * 16 + variant * 64 + image * 2 + state + (64 if sig_type >= 4 else 0)
+					tris, col = tree_model(images[climate], atlas, sid, 0, {})
+					row.append(add_model(tris, None) if tris else -1)
 		signals.append(row)
 
 	# Ship depots and locks (water_land.h). Their water is the ground texture; a lock's walls are offsets from
@@ -954,7 +982,7 @@ def main():
 		# ship_depots[climate][axis * 2 + part (north, south)], locks[climate][part (middle, lower, upper) * 4 +
 		#   direction (uphill: NE SE SW NW)]: models without their water, which is the ground texture.
 		ship_depots=ship_depots, locks=locks,
-		# signals[climate][facing]: an upright signal standing at its foot (0, 0).
+		# signals[climate][((type * 2 + variant) * 8 + facing) * 2 + green]: an upright signal standing at its foot (0, 0).
 		signals=signals,
 		bridge_mid=bridge_mid, bridge_pillar=bridge_pillar, bridge_head=bridge_head,
 	)

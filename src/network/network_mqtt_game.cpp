@@ -35,6 +35,7 @@
 #include "../industry.h"
 #include "../newgrf_airporttiles.h"
 #include "../object_map.h"
+#include "../object_base.h"
 #include "../company_base.h"
 #include "../house.h"
 #include "../landscape.h"
@@ -568,6 +569,8 @@ static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t
 			cls = MTC_OBJECT;
 			detail = static_cast<uint8_t>(GetObjectType(t));
 			extra = owner();
+			/* A headquarters' owner is always a company: its size (0-4) goes in the high bits. */
+			if (GetObjectType(t) == OBJECT_HQ) extra |= Object::GetByTile(t)->view << 4;
 			break;
 		default:
 			break;
@@ -588,10 +591,17 @@ void NetworkMqttPublishMap()
 	const size_t size = Map::Size();
 	std::vector<uint8_t> planes(size * 4);
 	nlohmann::json bridges = nlohmann::json::array();
+	std::vector<uint32_t> signals; // tile index, then its signals' states, types and variants, per rail tile with signals
 	for (TileIndex t(0); t < Map::Size(); ++t) {
 		const size_t i = t.base();
 		planes[i] = static_cast<uint8_t>(std::min<uint>(255, TileHeight(t)));
 		MqttClassifyTile(t, planes[size + i], planes[2 * size + i], planes[3 * size + i]);
+		if (IsPlainRailTile(t) && HasSignals(t)) {
+			/* The track that uses present bits 2-3 (X, Y, upper or left), then the one that uses bits 0-1 (lower or right). */
+			auto kind = [t](Track track) { return to_underlying(GetSignalType(t, track)) | (to_underlying(GetSignalVariant(t, track)) << 3); };
+			signals.push_back(static_cast<uint32_t>(i));
+			signals.push_back(GetSignalStates(t) | (kind(TRACK_UPPER) << 4) | (kind(TRACK_LOWER) << 8));
+		}
 		if (IsBridgeTile(t)) {
 			TileIndex other = GetOtherBridgeEnd(t);
 			if (other > t) {
@@ -642,12 +652,17 @@ void NetworkMqttPublishMap()
 		{"rail_signals", true}, // rail tiles with signals carry which are present in the high nibble of "extra"
 		{"signal_side_right", IsTrainSignalSideRight()},
 		{"water_gfx", true}, // ship depot and lock tiles carry their part and direction in "detail"
+		{"hq_size", true}, // headquarters tiles carry the size in the high bits of "extra"
 		{"airport_gfx", true}, // airport tiles carry the high four bits of theirs in the high nibble of "extra"
 		{"towns", std::move(towns)},
 		{"industries", std::move(industries)},
 		{"industry_types", std::move(industry_types)},
 		{"companies", std::move(companies)},
 		{"bridges", std::move(bridges)},
+		/* Per rail tile with signals: its index, then a number with the green signals (bits 0-3, as present bits in
+		 * "extra"), and the type (bits 0-2) and variant (bit 3, semaphore) of the signals on the track using
+		 * present bits 2-3 (bits 4-7) and of those on the track using bits 0-1 (bits 8-11). */
+		{"signal_data", std::move(signals)},
 	};
 	const auto game_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 

@@ -662,6 +662,21 @@ function tilehOf(w, x, y) {
   const n = at(x, y), wv = at(x + 1, y), s = at(x + 1, y + 1), e = at(x, y + 1), lo = Math.min(n, wv, s, e);
   return (wv > lo ? 1 : 0) | (s > lo ? 2 : 0) | (e > lo ? 4 : 0) | (n > lo ? 8 : 0) | (Math.max(n, wv, s, e) - lo > 1 ? 16 : 0);
 }
+/* Which edges of a canal or river tile have water next to them (NE 1, SE 2, SW 4, NW 8), and at which corners
+   (E 1, S 2, W 4, N 8) both edges do but the tile across the corner does not: where DrawWaterEdges draws. */
+function waterEdges(w, x, y) {
+  const SX = w.size_x, wet = (a, b) => {
+    if (a < 0 || b < 0 || a >= SX || b >= w.size_y) return false;
+    const j = b * SX + a, c = w.cls[j];
+    return c === C.SEA || c === C.COAST || c === C.RIVER || c === C.CANAL || c === C.LOCK || c === C.SHIP_DEPOT ||
+      (c === C.STATION && [4, 5, 6].includes(w.detail[j] & 15));
+  };
+  const wa = (wet(x - 1, y) ? 1 : 0) | (wet(x, y + 1) ? 2 : 0) | (wet(x + 1, y) ? 4 : 0) | (wet(x, y - 1) ? 8 : 0);
+  const diag = [[-1, 1], [1, 1], [1, -1], [-1, -1]], pair = [3, 6, 12, 9];
+  let inner = 0;
+  for (let k = 0; k < 4; k++) if ((wa & pair[k]) === pair[k] && !wet(x + diag[k][0], y + diag[k][1])) inner |= 1 << k;
+  return [wa, inner];
+}
 /* Name of the ground texture for tile i, as the game picks its ground sprite; null to keep the plain colour. */
 function groundKey(w, x, y, i) {
   const cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
@@ -679,21 +694,17 @@ function groundKey(w, x, y, i) {
       return g === 1 ? 'rough0' : g === 2 || g === 4 ? 'snow3' : g === 3 ? 'bare' : 'grass3';
     }
     case C.SEA: case C.SHIP_DEPOT: return 'water';
-    case C.RIVER: case C.LOCK: { // water flowing down a slope: a river's, or the middle of a lock
+    case C.LOCK: { // the middle of a lock: water flowing down its slope
       const t = tilehOf(w, x, y);
       return t && TM.ground[w.landscape]['waterslope' + t] ? 'waterslope' + t : 'water';
     }
+    case C.RIVER: { // banks along the edges and corners without water (OpenGFX's), on the flat or down a slope
+      const t = tilehOf(w, x, y), [wa, inner] = waterEdges(w, x, y), G = TM.ground[w.landscape];
+      if (t) return G['river' + t + 's' + wa] ? 'river' + t + 's' + wa : G['waterslope' + t] ? 'waterslope' + t : 'water';
+      return G['river' + wa + '_' + inner] ? 'river' + wa + '_' + inner : 'water';
+    }
     case C.CANAL: { // dikes along the edges and corners without water, as the game draws them
-      const SX = w.size_x, wet = (a, b) => {
-        if (a < 0 || b < 0 || a >= SX || b >= w.size_y) return false;
-        const j = b * SX + a, c = w.cls[j];
-        return c === C.SEA || c === C.COAST || c === C.RIVER || c === C.CANAL || c === C.LOCK || c === C.SHIP_DEPOT ||
-          (c === C.STATION && [4, 5, 6].includes(w.detail[j] & 15));
-      };
-      const wa = (wet(x - 1, y) ? 1 : 0) | (wet(x, y + 1) ? 2 : 0) | (wet(x + 1, y) ? 4 : 0) | (wet(x, y - 1) ? 8 : 0);
-      const diag = [[-1, 1], [1, 1], [1, -1], [-1, -1]], pair = [3, 6, 12, 9];
-      let inner = 0;
-      for (let k = 0; k < 4; k++) if ((wa & pair[k]) === pair[k] && !wet(x + diag[k][0], y + diag[k][1])) inner |= 1 << k;
+      const [wa, inner] = waterEdges(w, x, y);
       return 'canal' + wa + '_' + inner;
     }
     case C.COAST: { // the shore sprite of its slope
@@ -704,8 +715,7 @@ function groundKey(w, x, y, i) {
     case C.ROAD: {
       const bits = det & 15, tram = det >> 4;
       if (tram && !bits) return 'tramg' + tram;
-      if (tram && !(tram & ~bits)) return (ext === 15 ? 'roadp' : 'road') + bits + 't' + tram;
-      if (!bits) return 'grass3';
+      if (!bits) return 'grass3'; // tram track over road: an overlay drawn in buildMeshes
       /* Town roads have pavement; above the snow line, snow. */
       if (w.landscape === 1 && w.snow_line >= 0 && w.height[i] > w.snow_line) return 'roads' + bits;
       return (ext === 15 ? 'roadp' : 'road') + bits;
@@ -724,7 +734,7 @@ function groundKey(w, x, y, i) {
 /*
  * Model of the station, depot or object on tile i, from the game's sprite layouts, or -1. Station tiles carry
  * their layout only in snapshots that say so (airports from "airport_gfx" on). A company headquarters is 2x2 tiles: which
- * part a tile is follows from its neighbours; its size is not in the snapshot, so all are drawn medium-sized.
+ * part a tile is follows from its neighbours; its size comes from "hq_size" snapshots (older ones draw all medium-sized).
  */
 function layoutModel(w, x, y, i) {
   if (!tmOn() || !opts.build) return -1;
@@ -741,7 +751,7 @@ function layoutModel(w, x, y, i) {
     const hqAt = j => j >= 0 && w.cls[j] === C.OBJECT && w.detail[j] === 4 && w.extra[j] === w.extra[i];
     /* The north part has no headquarters tile north-east (x - 1) or north-west (y - 1) of it. */
     const px = x > 0 && hqAt(i - 1) && !(x > 1 && hqAt(i - 2)) ? 1 : 0, py = y > 0 && hqAt(i - w.size_x) && !(y > 1 && hqAt(i - 2 * w.size_x)) ? 1 : 0;
-    m = TM.hq[L][2 * 4 + py * 2 + px];
+    m = TM.hq[L][(w.hqSize.has(i) ? Math.min(4, w.hqSize.get(i)) : 2) * 4 + py * 2 + px];
   }
   return m === undefined ? -1 : m;
 }
@@ -767,12 +777,12 @@ function bridgeRamp(w, x, y, i) {
   const flat = n === wv && n === e && n === s ? 1 : 0;
   return TM.bridge_head[w.landscape][k[0]][k[1]][(w.detail[i] >> 2) & 3][flat];
 }
-/* The signals on a rail tile as the game's DrawSignals places them: [facing, position] for each present one. */
+/* The signals on a rail tile as the game's DrawSignals places them: [facing, position, present bit] for each present one. */
 const SIGNAL_XY = [ // GetSignalXY: [left side, right side][position] in game units
   [[8, 5], [14, 1], [1, 14], [9, 11], [1, 0], [3, 10], [11, 4], [14, 14], [11, 3], [4, 13], [3, 4], [11, 13]],
   [[14, 1], [12, 10], [4, 6], [1, 14], [10, 4], [0, 1], [14, 14], [5, 12], [11, 13], [4, 3], [13, 4], [3, 11]]];
 function signalsOn(rails, present) {
-  const out = [], add = (bit, image, pos) => { if (present & (1 << bit)) out.push([image, pos]); };
+  const out = [], add = (bit, image, pos) => { if (present & (1 << bit)) out.push([image, pos, bit]); };
   if (!(rails & 2)) {
     if (!(rails & 1)) {
       if (rails & 16) { add(2, 7, 0); add(3, 6, 1); }
@@ -832,11 +842,22 @@ async function decodeMap(j) {
       extra[i] &= 15;
     }
   }
+  const signalData = new Map(), sd = j.signal_data || [];
+  for (let k = 0; k + 1 < sd.length; k += 2) signalData.set(sd[k], sd[k + 1]);
+  /* Headquarters carry their size over the owner. */
+  const hqSize = new Map();
+  if (j.hq_size) {
+    for (let i = 0; i < n; i++) {
+      if (cls[i] !== C.OBJECT || detail[i] !== 4) continue;
+      hqSize.set(i, extra[i] >> 4);
+      extra[i] &= 15;
+    }
+  }
   const bridgeAt = new Map();
   for (const b of j.bridges || []) { bridgeAt.set(b.y1 * j.size_x + b.x1, b); bridgeAt.set(b.y2 * j.size_x + b.x2, b); }
   return {
     ...j, n,
-    height: raw.subarray(0, n), cls, detail, extra, airportGfx, bridgeAt, signals,
+    height: raw.subarray(0, n), cls, detail, extra, airportGfx, bridgeAt, signals, signalData, hqSize,
     companyById: new Map(j.companies.map(c => [c.company, c])),
   };
 }
@@ -950,13 +971,17 @@ function buildMeshes(w, x0, y0, x1, y1) {
       const n = hAt(x, y), wv = hAt(x + 1, y), e = hAt(x, y + 1), s = hAt(x + 1, y + 1);
       const N = [y, n, x], W = [y, wv, x + 1], E = [y + 1, e, x], So = [y + 1, s, x + 1];
       const gk = textured && !(opts.owner && (cls === C.RAIL || cls === C.RAIL_DEPOT)) ? groundKey(w, x, y, i) : null, uv = gk && G[gk];
-      if (uv) {
-        if (Math.abs(n - s) > Math.abs(wv - e)) { gtri(uv, [W, 1], [E, 3], [N, 0]); gtri(uv, [W, 1], [E, 3], [So, 2]); }
-        else { gtri(uv, [N, 0], [So, 2], [W, 1]); gtri(uv, [N, 0], [So, 2], [E, 3]); }
-      } else if (Math.abs(n - s) > Math.abs(wv - e)) { tri(terrain, W, E, N, g); tri(terrain, W, E, So, g); }
-      else { tri(terrain, N, So, W, g); tri(terrain, N, So, E, g); }
+      /* Tram track over road: the rails alone, drawn just above the road (the overlay keeps its transparent texels). */
+      const tuv = uv && cls === C.ROAD && (det & 15) && (det >> 4) ? G['tramo' + (det >> 4)] : null;
+      for (const [u, lift] of uv ? (tuv ? [[uv, 0], [tuv, 0.004]] : [[uv, 0]]) : []) {
+        const [Nl, Wl, El, Sl] = [N, W, E, So].map(p => [p[0], p[1] + lift, p[2]]);
+        if (Math.abs(n - s) > Math.abs(wv - e)) { gtri(u, [Wl, 1], [El, 3], [Nl, 0]); gtri(u, [Wl, 1], [El, 3], [Sl, 2]); }
+        else { gtri(u, [Nl, 0], [Sl, 2], [Wl, 1]); gtri(u, [Nl, 0], [Sl, 2], [El, 3]); }
+      }
+      if (!uv && Math.abs(n - s) > Math.abs(wv - e)) { tri(terrain, W, E, N, g); tri(terrain, W, E, So, g); }
+      else if (!uv) { tri(terrain, N, So, W, g); tri(terrain, N, So, E, g); }
 
-      if (uv && (cls === C.RAIL || cls === C.CROSSING || cls === C.RIVER || cls === C.CANAL || cls === C.LOCK || (cls === C.ROAD && (!(det >> 4) || gk.includes('t'))))) {
+      if (uv && (cls === C.RAIL || cls === C.CROSSING || cls === C.RIVER || cls === C.CANAL || cls === C.LOCK || (cls === C.ROAD && (!(det >> 4) || gk.startsWith('tramg') || tuv)))) {
         /* The texture has the track, the crossing, the road and any tram track, or the water. */
       } else if (uv && cls === C.ROAD) {
         for (let b = 0; b < 4; b++) if (det & (16 << b)) seg(x, y, .5, .5, ...ROADEND[b], 0.1, TRAM, 0.035);
@@ -975,9 +1000,16 @@ function buildMeshes(w, x0, y0, x1, y1) {
       }
       if (cls === C.RAIL && textured && opts.build && TM.signals && w.signals.has(i)) {
         const side = w.signal_side_right ? 1 : 0;
-        for (const [image, pos] of signalsOn(det & 63, w.signals.get(i))) {
-          const mi = TM.signals[w.landscape][image];
-          if (mi < 0) continue;
+        /* Each signal's type, variant and light, from "signal_data" (bits 2-3 are one track's, 0-1 the other's);
+           older snapshots show green electric block signals. */
+        const sd = w.signalData.has(i) ? w.signalData.get(i) : 0x0f;
+        for (const [image, p, bit] of signalsOn(det & 63, w.signals.get(i))) {
+          const kind = (sd >> (bit >= 2 ? 4 : 8)) & 15, variant = kind >> 3;
+          let type = kind & 7, green = (sd >> bit) & 1, pos = p;
+          if (type === 6) type = 3; // programmable: drawn as a combo signal (OpenGFX has no sprites for it)
+          if (type === 7) { type = 0; green = 0; pos ^= 1; } // no-entry: always red, on the other side, as a block signal
+          const mi = TM.signals[w.landscape][((type * 2 + variant) * 8 + image) * 2 + green];
+          if (mi === undefined || mi < 0) continue;
           const [gx, gy] = SIGNAL_XY[side][pos];
           model(TM.models[mi], x, y, gx, gy, zOn(x, y, gx / 16, gy / 16));
         }

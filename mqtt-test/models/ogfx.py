@@ -68,6 +68,7 @@ class Parser:
 		self.templates = {}
 		self.sprites = {}  # id -> Sprite or Recolour
 		self.replacements = {}  # replacenew blocks: Action 5 type name -> {offset: Sprite or Recolour}
+		self.spritesets = {}  # NewGRF spriteset blocks: name -> [Sprite or Recolour]
 		self.climate = 0  # for if (climate == CLIMATE_...) blocks
 		self.taken = True  # whether the last if/else branch was entered
 
@@ -169,6 +170,16 @@ class Parser:
 				table = self.replacements.setdefault(kind, {})
 				for n, item in enumerate(self.items(body, {}, file)):
 					table[offset + n] = item
+			elif (k, v) == ('id', 'spriteset'):
+				self.take()
+				self.take('p', '(')
+				args = self.args()
+				name = args[0][0][1]
+				file = args[1][0][1] if len(args) > 1 and args[1] and args[1][0][0] == 'str' else ''
+				self.take('p', '{')
+				body = self.raw_until('}')
+				self.take('p', '}')
+				self.spritesets[name] = list(self.items(body, {}, file))
 			elif k == 'id' and self.peek(1)[1] in ('{', '('):
 				# grf {...}, replace (...) {...}, other blocks we do not need
 				while self.peek() != ('p', '{'):
@@ -321,12 +332,14 @@ def load(ogfx_dir, root):
 
 
 def load_extra(ogfx_dir, climate):
-	"""replacenew blocks of the extra set (ogfxe_extra.pnml) for one climate: {Action 5 type: {offset: sprite}}."""
+	"""replacenew blocks of the extra set (ogfxe_extra.pnml) for one climate: {Action 5 type: {offset: sprite}},
+	and its NewGRF spritesets under the key 'SPRITESETS': {name: [sprite]}."""
 	text = subprocess.run(['cpp', '-P', '-nostdinc', '-undef', '-w', '-I', ogfx_dir, os.path.join(ogfx_dir, 'ogfxe_extra.pnml')],
 		check=True, capture_output=True, text=True).stdout
 	p = Parser(tokenize(text))
 	p.climate = climate
-	return p.parse().replacements
+	p.parse()
+	return {**p.replacements, 'SPRITESETS': p.spritesets}
 
 
 def load_climates(ogfx_dir, landscape_sprite_h):
