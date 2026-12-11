@@ -13,7 +13,8 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
   the extra set's banks in the same places (its plain, river-mouth and arctic snow sets).
 - Rail: every combination of the six track pieces on a flat tile, composed as DrawTrackBits does: one
   combined track and ballast sprite for one piece or two parallel ones, else the junction ground with each
-  piece drawn over it. Level crossings for both axes, and a signal per type, variant, facing and light.
+  piece drawn over it. Level crossings for both axes, and a signal per type, variant, facing and light, as a
+  two-sided card facing the way its lamps do.
 - Road: every combination of the four road halves (src/table/road_land.h), with grass verges, town pavement
   or snow, as DrawRoadBits does, and tram track on its own or as rails to draw over the road.
 - Trees: each tree sprite (fully grown) on two crossed upright quads, with its transparent pixels kept,
@@ -566,6 +567,45 @@ def tree_model(images, atlas, sid, pal, consts):
 	return tris, colour
 
 
+# Which way each signal's lamps face, as (x, y), for SignalOffsets: to SW, NE, SE, NW, E, W, S, N. The sprites
+# show it: "to south" has its lamps towards the camera, "to north" only the back of its post.
+SIGNAL_FACING = ((1, 0), (-1, 0), (0, 1), (0, -1), (-0.7071, 0.7071), (0.7071, -0.7071), (0.7071, 0.7071), (-0.7071, -0.7071))
+
+
+def signal_card(images, atlas, front_sid, back_sid, facing):
+	"""A signal as a card standing at its foot (0, 0) across the track, its front towards facing (x, y).
+
+	The 2D sprites show a signal from one side only, so the front is the sprite of a signal facing the
+	camera (its lamps) and the back that of one facing away (the back of its post), each kept the right
+	way round as seen from its side. Columns are about 0.35 game units wide (one screen pixel across), rows one
+	unit high."""
+	dx, dy = facing
+	ax, ay = -dy, dx  # to the right, seen from the front
+	tris, colours = [], []
+	for sid, side in ((front_sid, 1), (back_sid, -1)):
+		g = images.get(sid, 0)
+		if g is None:
+			continue
+		idx, _, s = g
+		mask = idx != 0
+		if not mask.any():
+			continue
+		tex = hm.fill_holes(idx)
+		ox, oy = atlas.add(tex, mask)
+		h, w = idx.shape
+		c0, c1 = s.xoff * 0.354, (s.xoff + w) * 0.354
+		ztop, zbot = -s.yoff, -(s.yoff + h)
+		ex, ey = dx * 0.15 * side, dy * 0.15 * side  # the two faces a little apart, so neither shows through
+		rx, ry = ax * side, ay * side  # seen from behind, the back's right is the front's left
+		P = [(ex + c0 * rx, ey + c0 * ry, zbot), (ex + c1 * rx, ey + c1 * ry, zbot),
+			(ex + c1 * rx, ey + c1 * ry, ztop), (ex + c0 * rx, ey + c0 * ry, ztop)]
+		UV = [(ox, oy + h), (ox + w, oy + h), (ox + w, oy), (ox, oy)]
+		V = [(*P[i], *UV[i], 1.0) for i in range(4)]
+		tris += [V[0], V[1], V[2], V[0], V[2], V[3]]
+		colours.append(tex[mask])
+	return tris or None
+
+
 # ---------------------------------------------------------------- sprite layouts (stations, depots, objects)
 
 SLOPES = {'SLOPE_W': 1, 'SLOPE_S': 2, 'SLOPE_E': 4, 'SLOPE_N': 8, 'SLOPE_SW': 3, 'SLOPE_NW': 9, 'SLOPE_NE': 12, 'SLOPE_SE': 6}
@@ -918,9 +958,16 @@ def main():
 			tris = layout_model(images, atlas, ground, gcc, seq)
 			out.append(add_model(tris, None) if tris else -1)
 		return out
-	# Signals, upright, as DrawSingleSignal picks the sprite: by type (block, entry, exit, combo, path, one-way
+	# Signals, as DrawSingleSignal picks the sprite: by type (block, entry, exit, combo, path, one-way
 	# path, programmable, no-entry), variant (electric, semaphore), facing (SignalOffsets: to SW, NE, SE, NW, E,
 	# W, S, N) and light (red, green). Programmable and no-entry signals are JGRPP's own sprites.
+	def signal_sprite(sig_type, variant, image, state):
+		if sig_type == 6:
+			return consts['SPR_PROGSIGNAL_BASE'] + (0 if variant else 16) + image * 2 + state
+		if sig_type == 7:  # always red
+			return consts['SPR_EXTRASIGNAL_BASE'] + (0 if variant else 8) + image
+		base = consts['SPR_ORIGINAL_SIGNALS_BASE'] if sig_type == 0 and variant == 0 else consts['SPR_SIGNALS_BASE'] - 16
+		return base + sig_type * 16 + variant * 64 + image * 2 + state + (64 if sig_type >= 4 else 0)
 	signals = []
 	for climate in range(4):
 		row = []
@@ -928,14 +975,9 @@ def main():
 			sig_type, variant = kind >> 1, kind & 1
 			for image in range(8):
 				for state in range(2):
-					if sig_type == 6:
-						sid = consts['SPR_PROGSIGNAL_BASE'] + (0 if variant else 16) + image * 2 + state
-					elif sig_type == 7:  # always red
-						sid = consts['SPR_EXTRASIGNAL_BASE'] + (0 if variant else 8) + image
-					else:
-						base = consts['SPR_ORIGINAL_SIGNALS_BASE'] if sig_type == 0 and variant == 0 else consts['SPR_SIGNALS_BASE'] - 16
-						sid = base + sig_type * 16 + variant * 64 + image * 2 + state + (64 if sig_type >= 4 else 0)
-					tris, col = tree_model(images[climate], atlas, sid, 0, {})
+					# Front: the signal to the south, seen face on; back: the one to the north, seen from behind.
+					tris = signal_card(images[climate], atlas, signal_sprite(sig_type, variant, 6, state),
+						signal_sprite(sig_type, variant, 7, state), SIGNAL_FACING[image])
 					row.append(add_model(tris, None) if tris else -1)
 		signals.append(row)
 
@@ -1033,7 +1075,7 @@ def main():
 		# ship_depots[climate][axis * 2 + part (north, south)], locks[climate][part (middle, lower, upper) * 4 +
 		#   direction (uphill: NE SE SW NW)]: models without their water, which is the ground texture.
 		ship_depots=ship_depots, locks=locks,
-		# signals[climate][((type * 2 + variant) * 8 + facing) * 2 + green]: an upright signal standing at its foot (0, 0).
+		# signals[climate][((type * 2 + variant) * 8 + facing) * 2 + green]: a signal card standing at its foot (0, 0).
 		signals=signals,
 		bridge_mid=bridge_mid, bridge_pillar=bridge_pillar, bridge_head=bridge_head,
 	)

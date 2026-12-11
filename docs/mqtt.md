@@ -209,8 +209,10 @@ file the option is hidden.
   over it); roads have grass verges, pavement for town roads, or snow above the snow line; level
   crossings get theirs too. Tram track on its own has its bed on grass; on a tile with road its
   rails are drawn over the road, as `DrawRoadOverlays` does, so track that leaves the road shows
-  too. Signals stand where `DrawSignals` puts them (needs `rail_signals`), each with the sprite of
-  its type, variant and light from `signal_data` (older snapshots: green electric block signals).
+  too. Signals stand where `DrawSignals` puts them (needs `rail_signals`), each with the sprites of
+  its type, variant and light from `signal_data` (older snapshots: green electric block signals):
+  a card across the track facing the trains it controls, with the lamps on the front and the back
+  of the post behind, so they read right from any side.
   JGRPP's programmable and no-entry signals use JGRPP's own sprites (`media/baseset`).
 - **Trees.** Each tree is its fully grown sprite on two crossed upright quads with its transparent
   pixels kept; the tile's hash picks the layout of sprites and positions as `DrawTreeTileOverlay`
