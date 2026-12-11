@@ -13,8 +13,8 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
   the extra set's banks in the same places (its plain, river-mouth and arctic snow sets).
 - Rail: every combination of the six track pieces on a flat tile, composed as DrawTrackBits does: one
   combined track and ballast sprite for one piece or two parallel ones, else the junction ground with each
-  piece drawn over it. Level crossings for both axes, and a signal per type, variant, facing and light, as a
-  two-sided card facing the way its lamps do.
+  piece drawn over it. Level crossings for both axes, and a signal per type, variant and light: its face-on
+  sprite extruded into a solid, which the view turns to the way its lamps face.
 - Road: every combination of the four road halves (src/table/road_land.h), with grass verges, town pavement
   or snow, as DrawRoadBits does, and tram track on its own or as rails to draw over the road.
 - Trees: each tree sprite (fully grown) on two crossed upright quads, with its transparent pixels kept,
@@ -568,42 +568,82 @@ def tree_model(images, atlas, sid, pal, consts):
 
 
 # Which way each signal's lamps face, as (x, y), for SignalOffsets: to SW, NE, SE, NW, E, W, S, N. The sprites
-# show it: "to south" has its lamps towards the camera, "to north" only the back of its post.
+# show it: "to south" has its lamps towards the camera, "to north" only the back of its post. The view turns a
+# signal model (made facing +x) to these.
 SIGNAL_FACING = ((1, 0), (-1, 0), (0, 1), (0, -1), (-0.7071, 0.7071), (0.7071, -0.7071), (0.7071, 0.7071), (-0.7071, -0.7071))
+SIGNAL_COLUMN = 0.354  # game units per sprite column (one screen pixel across)
+SIGNAL_DEPTH = 0.35  # half the thickness of a signal, game units
 
 
-def signal_card(images, atlas, front_sid, back_sid, facing):
-	"""A signal as a card standing at its foot (0, 0) across the track, its front towards facing (x, y).
+def signal_solid(images, atlas, sid):
+	"""A signal as a solid facing +x, standing at its foot (0, 0): the face-on sprite extruded through the
+	signal's thickness. The front (+x) shows the sprite; the back its outline in a darker grey, as the back of a
+	post and lamp case; the sides each take the colour of the texels along the outline's edge. Columns are
+	SIGNAL_COLUMN game units wide, rows one unit high."""
+	g = images.get(sid, 0)
+	if g is None:
+		return None
+	idx, pal, s = g
+	mask = idx != 0
+	if not mask.any():
+		return None
+	h, w = idx.shape
+	tex = hm.fill_holes(idx)
+	fx, fy = atlas.add(tex, mask)
+	# The back: each texel as a palette grey about two thirds as bright.
+	greys = [k for k in range(1, 16) if np.ptp(pal[k].astype(int)) < 12]
+	lum = pal.astype(float) @ np.array([0.3, 0.59, 0.11])
+	grey_of = np.array([min(greys, key=lambda k: abs(lum[k] - lum[i] * 0.65)) for i in range(256)], np.uint8)
+	bx, by = atlas.add(grey_of[tex], mask)
+	t = SIGNAL_DEPTH
+	col = lambda c: (s.xoff + c) * SIGNAL_COLUMN  # noqa: E731 - y of the left edge of column c
+	row = lambda r: -(s.yoff + r)  # noqa: E731 - z of the top edge of row r
+	tris = []
 
-	The 2D sprites show a signal from one side only, so the front is the sprite of a signal facing the
-	camera (its lamps) and the back that of one facing away (the back of its post), each kept the right
-	way round as seen from its side. Columns are about 0.35 game units wide (one screen pixel across), rows one
-	unit high."""
-	dx, dy = facing
-	ax, ay = -dy, dx  # to the right, seen from the front
-	tris, colours = [], []
-	for sid, side in ((front_sid, 1), (back_sid, -1)):
-		g = images.get(sid, 0)
-		if g is None:
-			continue
-		idx, _, s = g
-		mask = idx != 0
-		if not mask.any():
-			continue
-		tex = hm.fill_holes(idx)
-		ox, oy = atlas.add(tex, mask)
-		h, w = idx.shape
-		c0, c1 = s.xoff * 0.354, (s.xoff + w) * 0.354
-		ztop, zbot = -s.yoff, -(s.yoff + h)
-		ex, ey = dx * 0.15 * side, dy * 0.15 * side  # the two faces a little apart, so neither shows through
-		rx, ry = ax * side, ay * side  # seen from behind, the back's right is the front's left
-		P = [(ex + c0 * rx, ey + c0 * ry, zbot), (ex + c1 * rx, ey + c1 * ry, zbot),
-			(ex + c1 * rx, ey + c1 * ry, ztop), (ex + c0 * rx, ey + c0 * ry, ztop)]
-		UV = [(ox, oy + h), (ox + w, oy + h), (ox + w, oy), (ox, oy)]
-		V = [(*P[i], *UV[i], 1.0) for i in range(4)]
-		tris += [V[0], V[1], V[2], V[0], V[2], V[3]]
-		colours.append(tex[mask])
-	return tris or None
+	def quad(P, UV, light):
+		V = [(*P[i], *UV[i], light) for i in range(4)]
+		tris.extend([V[0], V[1], V[2], V[0], V[2], V[3]])
+	# Front and back, seen from +x and -x: y runs to the right from the front, so the back is its mirror image.
+	quad([(t, col(0), row(h)), (t, col(w), row(h)), (t, col(w), row(0)), (t, col(0), row(0))],
+		[(fx, fy + h), (fx + w, fy + h), (fx + w, fy), (fx, fy)], 1.0)
+	quad([(-t, col(w), row(h)), (-t, col(0), row(h)), (-t, col(0), row(0)), (-t, col(w), row(0))],
+		[(bx + w, by + h), (bx, by + h), (bx, by), (bx + w, by)], 0.8)
+	m = np.pad(mask, 1)  # m[r + 1, c + 1] is mask[r, c]
+	# Sides along columns: where a texel is opaque and its neighbour to the left (right) is not, in runs of rows.
+	for side, dc, light in ((0, -1, 0.7), (1, 1, 0.9)):
+		for c in range(w):
+			edge = m[1:-1, c + 1] & ~m[1:-1, c + 1 + dc]
+			r = 0
+			while r < h:
+				if not edge[r]:
+					r += 1
+					continue
+				r1 = r
+				while r1 < h and edge[r1]:
+					r1 += 1
+				y = col(c + side)
+				u = fx + c + 0.5
+				quad([(t, y, row(r1)), (-t, y, row(r1)), (-t, y, row(r)), (t, y, row(r))],
+					[(u, fy + r1), (u, fy + r1), (u, fy + r), (u, fy + r)], light)
+				r = r1
+	# Top and bottom: where a texel is opaque and the one above (below) is not, in runs of columns.
+	for side, dr, light in ((0, -1, 1.05), (1, 1, 0.6)):
+		for r in range(h):
+			edge = m[r + 1, 1:-1] & ~m[r + 1 + dr, 1:-1]
+			c = 0
+			while c < w:
+				if not edge[c]:
+					c += 1
+					continue
+				c1 = c
+				while c1 < w and edge[c1]:
+					c1 += 1
+				z = row(r + side)
+				v = fy + r + 0.5
+				quad([(t, col(c), z), (t, col(c1), z), (-t, col(c1), z), (-t, col(c), z)],
+					[(fx + c, v), (fx + c1, v), (fx + c1, v), (fx + c, v)], light)
+				c = c1
+	return tris
 
 
 # ---------------------------------------------------------------- sprite layouts (stations, depots, objects)
@@ -973,12 +1013,10 @@ def main():
 		row = []
 		for kind in range(16):
 			sig_type, variant = kind >> 1, kind & 1
-			for image in range(8):
-				for state in range(2):
-					# Front: the signal to the south, seen face on; back: the one to the north, seen from behind.
-					tris = signal_card(images[climate], atlas, signal_sprite(sig_type, variant, 6, state),
-						signal_sprite(sig_type, variant, 7, state), SIGNAL_FACING[image])
-					row.append(add_model(tris, None) if tris else -1)
+			for state in range(2):
+				# The signal to the south: the sprite of a signal seen face on.
+				tris = signal_solid(images[climate], atlas, signal_sprite(sig_type, variant, 6, state))
+				row.append(add_model(tris, None) if tris else -1)
 		signals.append(row)
 
 	# Ship depots and locks (water_land.h). Their water is the ground texture; a lock's walls are offsets from
@@ -1075,8 +1113,9 @@ def main():
 		# ship_depots[climate][axis * 2 + part (north, south)], locks[climate][part (middle, lower, upper) * 4 +
 		#   direction (uphill: NE SE SW NW)]: models without their water, which is the ground texture.
 		ship_depots=ship_depots, locks=locks,
-		# signals[climate][((type * 2 + variant) * 8 + facing) * 2 + green]: a signal card standing at its foot (0, 0).
-		signals=signals,
+		# signals[climate][(type * 2 + variant) * 2 + green]: a solid signal facing +x, standing at its foot (0, 0);
+		# signal_facing[SignalOffsets]: the (x, y) to turn it to.
+		signals=signals, signal_facing=SIGNAL_FACING,
 		bridge_mid=bridge_mid, bridge_pillar=bridge_pillar, bridge_head=bridge_head,
 	)
 	with open(args.out, 'w') as f:

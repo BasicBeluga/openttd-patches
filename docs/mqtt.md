@@ -211,8 +211,8 @@ file the option is hidden.
   rails are drawn over the road, as `DrawRoadOverlays` does, so track that leaves the road shows
   too. Signals stand where `DrawSignals` puts them (needs `rail_signals`), each with the sprites of
   its type, variant and light from `signal_data` (older snapshots: green electric block signals):
-  a card across the track facing the trains it controls, with the lamps on the front and the back
-  of the post behind, so they read right from any side.
+  the face-on sprite extruded into a solid about 0.7 units thick, turned to face the trains it
+  controls, with the lamps on the front, a grey back, and sides coloured from the outline's edge.
   JGRPP's programmable and no-entry signals use JGRPP's own sprites (`media/baseset`).
 - **Trees.** Each tree is its fully grown sprite on two crossed upright quads with its transparent
   pixels kept; the tile's hash picks the layout of sprites and positions as `DrawTreeTileOverlay`

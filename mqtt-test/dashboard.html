@@ -1028,10 +1028,15 @@ function buildMeshes(w, x0, y0, x1, y1) {
           const type = kind & 7;
           let green = (sd >> bit) & 1, pos = p;
           if (type === 7) { green = 0; pos ^= 1; } // no-entry: always red, on the other side of the track
-          const mi = TM.signals[w.landscape][((type * 2 + variant) * 8 + image) * 2 + green];
+          const mi = TM.signals[w.landscape][(type * 2 + variant) * 2 + green];
           if (mi === undefined || mi < 0) continue;
-          const [gx, gy] = SIGNAL_XY[side][pos];
-          model(TM.models[mi], x, y, gx, gy, zOn(x, y, gx / 16, gy / 16));
+          const [gx, gy] = SIGNAL_XY[side][pos], [fx, fy] = TM.signal_facing[image];
+          /* The model faces +x: turn it to the way the signal's lamps face. */
+          const M = TM.models[mi], z0 = zOn(x, y, gx / 16, gy / 16);
+          for (let k = 0; k < M.length; k += 6) {
+            const mx = M[k] * fx - M[k + 1] * fy, my = M[k] * fy + M[k + 1] * fx;
+            ttex.push6(y + (gy + my) / 16, z0 + M[k + 2] * HM_Z, x + (gx + mx) / 16, M[k + 3], M[k + 4], M[k + 5]);
+          }
         }
       }
       if (!opts.build && cls !== C.TREES) continue;
