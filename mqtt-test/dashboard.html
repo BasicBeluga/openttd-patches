@@ -656,6 +656,12 @@ const tmColour = TM ? TM.colours.map(c => (c ? hex(c) : null)) : [];
 let tmTex = null; // the atlas texture, once decoded
 const tmOn = () => !!(tmTex && opts.textures);
 const popcount = n => { n >>>= 0; let c = 0; while (n) { n &= n - 1; c++; } return c; };
+/* The game's slope of tile (x, y) from its corner heights: a bit per raised corner (W 1, S 2, E 4, N 8), 16 if steep. */
+function tilehOf(w, x, y) {
+  const H = w.height, SX = w.size_x, SY = w.size_y, at = (a, b) => H[Math.min(b, SY - 1) * SX + Math.min(a, SX - 1)];
+  const n = at(x, y), wv = at(x + 1, y), s = at(x + 1, y + 1), e = at(x, y + 1), lo = Math.min(n, wv, s, e);
+  return (wv > lo ? 1 : 0) | (s > lo ? 2 : 0) | (e > lo ? 4 : 0) | (n > lo ? 8 : 0) | (Math.max(n, wv, s, e) - lo > 1 ? 16 : 0);
+}
 /* Name of the ground texture for tile i, as the game picks its ground sprite; null to keep the plain colour. */
 function groundKey(w, x, y, i) {
   const cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
@@ -672,18 +678,42 @@ function groundKey(w, x, y, i) {
       const g = det >> 4; // grass, rough, snow or desert, shore, rough with snow
       return g === 1 ? 'rough0' : g === 2 || g === 4 ? 'snow3' : g === 3 ? 'bare' : 'grass3';
     }
-    case C.SEA: case C.RIVER: case C.CANAL: case C.LOCK: case C.SHIP_DEPOT: return 'water';
-    case C.COAST: return 'sand';
+    case C.SEA: case C.SHIP_DEPOT: return 'water';
+    case C.RIVER: case C.LOCK: { // water flowing down a slope: a river's, or the middle of a lock
+      const t = tilehOf(w, x, y);
+      return t && TM.ground[w.landscape]['waterslope' + t] ? 'waterslope' + t : 'water';
+    }
+    case C.CANAL: { // dikes along the edges and corners without water, as the game draws them
+      const SX = w.size_x, wet = (a, b) => {
+        if (a < 0 || b < 0 || a >= SX || b >= w.size_y) return false;
+        const j = b * SX + a, c = w.cls[j];
+        return c === C.SEA || c === C.COAST || c === C.RIVER || c === C.CANAL || c === C.LOCK || c === C.SHIP_DEPOT ||
+          (c === C.STATION && [4, 5, 6].includes(w.detail[j] & 15));
+      };
+      const wa = (wet(x - 1, y) ? 1 : 0) | (wet(x, y + 1) ? 2 : 0) | (wet(x + 1, y) ? 4 : 0) | (wet(x, y - 1) ? 8 : 0);
+      const diag = [[-1, 1], [1, 1], [1, -1], [-1, -1]], pair = [3, 6, 12, 9];
+      let inner = 0;
+      for (let k = 0; k < 4; k++) if ((wa & pair[k]) === pair[k] && !wet(x + diag[k][0], y + diag[k][1])) inner |= 1 << k;
+      return 'canal' + wa + '_' + inner;
+    }
+    case C.COAST: { // the shore sprite of its slope
+      const tileh = tilehOf(w, x, y);
+      return TM.ground[w.landscape]['shore' + tileh] ? 'shore' + tileh : 'water';
+    }
     case C.RAIL: return (det & 63) ? 'rail' + (det & 63) : 'grass3';
     case C.ROAD: {
-      const bits = det & 15;
+      const bits = det & 15, tram = det >> 4;
+      if (tram && !bits) return 'tramg' + tram;
+      if (tram && !(tram & ~bits)) return (ext === 15 ? 'roadp' : 'road') + bits + 't' + tram;
       if (!bits) return 'grass3';
       /* Town roads have pavement; above the snow line, snow. */
       if (w.landscape === 1 && w.snow_line >= 0 && w.height[i] > w.snow_line) return 'roads' + bits;
       return (ext === 15 ? 'roadp' : 'road') + bits;
     }
     case C.CROSSING: return (ext === 15 ? 'crossp' : 'cross') + (det === 0 ? 1 : 0); // by the rail's axis
+    case C.TUNNEL: return 'tunnel' + Math.min(1, det & 3) + ((det >> 2) & 3); // the portal, on the slope
     case C.BRIDGE_HEAD: { // transport type in bits 0-1, direction in bits 2-3: straight track or road along it
+      if (bridgeRamp(w, x, y, i) >= 0) return 'grass3'; // the ramp model has the track or road
       const along = ((det >> 2) & 1) === 0; // NE or SW: along x
       return (det & 3) === 0 ? (along ? 'rail1' : 'rail2') : (det & 3) === 1 ? (along ? 'road10' : 'road5') : null;
     }
@@ -693,15 +723,18 @@ function groundKey(w, x, y, i) {
 }
 /*
  * Model of the station, depot or object on tile i, from the game's sprite layouts, or -1. Station tiles carry
- * their layout only in snapshots that say so (and airports never). A company headquarters is 2x2 tiles: which
+ * their layout only in snapshots that say so (airports from "airport_gfx" on). A company headquarters is 2x2 tiles: which
  * part a tile is follows from its neighbours; its size is not in the snapshot, so all are drawn medium-sized.
  */
 function layoutModel(w, x, y, i) {
   if (!tmOn() || !opts.build) return -1;
   const cls = w.cls[i], det = w.detail[i], L = w.landscape;
   let m;
-  if (cls === C.STATION) m = w.station_gfx ? (TM.stations[L][det & 15] || [])[det >> 4] : undefined;
+  if (cls === C.STATION && (det & 15) === 1) m = w.airport_gfx ? TM.stations[L][1][w.airportGfx.get(i)] : undefined;
+  else if (cls === C.STATION) m = w.station_gfx ? (TM.stations[L][det & 15] || [])[det >> 4] : undefined;
   else if (cls === C.RAIL_DEPOT) m = TM.rail_depots[L][det & 3];
+  else if (cls === C.SHIP_DEPOT) m = w.water_gfx ? TM.ship_depots[L][det & 3] : undefined;
+  else if (cls === C.LOCK) m = w.water_gfx ? TM.locks[L][(det & 3) * 4 + ((det >> 2) & 3)] : undefined;
   else if (cls === C.ROAD_DEPOT) m = TM.road_depots[L][det & 3];
   else if (cls === C.OBJECT && det < 4) m = TM.objects[L][det];
   else if (cls === C.OBJECT && det === 4) {
@@ -717,6 +750,46 @@ function industryModel(w, i) {
   if (!tmOn() || !opts.build || !w.industry_gfx) return -1;
   const per = TM.industries[w.landscape], gfx = w.extra[i];
   return per && gfx < per.length ? per[gfx] : -1;
+}
+
+/* Which models a bridge has: [bridge type, transport] in TM.bridge_mid / bridge_head (aqueducts are type 13),
+   or null for NewGRF bridges and snapshots from before bridges carried their type. */
+function bridgeKind(b) {
+  if (!tmOn() || !opts.build || !b || !TM.bridge_mid) return null;
+  if (b.transport === 2) return [13, 0];
+  return b.type !== undefined && b.type < 13 && b.transport < 2 ? [b.type, b.transport] : null;
+}
+/* Ramp model of the bridge head on tile i, or -1. */
+function bridgeRamp(w, x, y, i) {
+  const k = bridgeKind(w.bridgeAt.get(i));
+  if (!k) return -1;
+  const H = w.height, SX = w.size_x, n = H[i], wv = H[i + 1], e = H[i + SX], s = H[i + SX + 1];
+  const flat = n === wv && n === e && n === s ? 1 : 0;
+  return TM.bridge_head[w.landscape][k[0]][k[1]][(w.detail[i] >> 2) & 3][flat];
+}
+/* The signals on a rail tile as the game's DrawSignals places them: [facing, position] for each present one. */
+const SIGNAL_XY = [ // GetSignalXY: [left side, right side][position] in game units
+  [[8, 5], [14, 1], [1, 14], [9, 11], [1, 0], [3, 10], [11, 4], [14, 14], [11, 3], [4, 13], [3, 4], [11, 13]],
+  [[14, 1], [12, 10], [4, 6], [1, 14], [10, 4], [0, 1], [14, 14], [5, 12], [11, 13], [4, 3], [13, 4], [3, 11]]];
+function signalsOn(rails, present) {
+  const out = [], add = (bit, image, pos) => { if (present & (1 << bit)) out.push([image, pos]); };
+  if (!(rails & 2)) {
+    if (!(rails & 1)) {
+      if (rails & 16) { add(2, 7, 0); add(3, 6, 1); }
+      if (rails & 32) { add(0, 7, 2); add(1, 6, 3); }
+      if (rails & 4) { add(3, 5, 4); add(2, 4, 5); }
+      if (rails & 8) { add(1, 5, 6); add(0, 4, 7); }
+    } else { add(3, 0, 8); add(2, 1, 9); }
+  } else { add(3, 2, 10); add(2, 3, 11); }
+  return out;
+}
+/* As the game's CalcBridgePiece: the piece of a bridge's middle tile, from its distances to both heads. */
+function bridgePiece(north, south) {
+  if (north === 1) return 0;
+  if (south === 1) return 1;
+  if (north < south) return north & 1 ? 3 : 2;
+  if (north > south) return south & 1 ? 2 : 3;
+  return north & 1 ? 5 : 4;
 }
 
 /* ---------- decoding ---------- */
@@ -741,9 +814,29 @@ async function decodeMap(j) {
   }
   const n = j.size_x * j.size_y;
   if (raw.length < 4 * n) throw new Error('map data is short');
+  const cls = raw.subarray(n, 2 * n), detail = raw.subarray(2 * n, 3 * n), extra = raw.subarray(3 * n, 4 * n);
+  /* Airport tiles carry the high bits of their tile graphics over the owner in "extra": take them out, so that
+     "extra" is the owner as on other station tiles, and keep the whole graphics number aside. */
+  const airportGfx = new Map(), signals = new Map();
+  if (j.rail_signals) { // rail tiles with signals: which are present, over the owner
+    for (let i = 0; i < n; i++) {
+      if (cls[i] !== C.RAIL || !(detail[i] & 0x40)) continue;
+      signals.set(i, extra[i] >> 4);
+      extra[i] &= 15;
+    }
+  }
+  if (j.airport_gfx) {
+    for (let i = 0; i < n; i++) {
+      if (cls[i] !== C.STATION || (detail[i] & 15) !== 1) continue;
+      airportGfx.set(i, (detail[i] >> 4) | (extra[i] & 0xf0));
+      extra[i] &= 15;
+    }
+  }
+  const bridgeAt = new Map();
+  for (const b of j.bridges || []) { bridgeAt.set(b.y1 * j.size_x + b.x1, b); bridgeAt.set(b.y2 * j.size_x + b.x2, b); }
   return {
     ...j, n,
-    height: raw.subarray(0, n), cls: raw.subarray(n, 2 * n), detail: raw.subarray(2 * n, 3 * n), extra: raw.subarray(3 * n, 4 * n),
+    height: raw.subarray(0, n), cls, detail, extra, airportGfx, bridgeAt, signals,
     companyById: new Map(j.companies.map(c => [c.company, c])),
   };
 }
@@ -814,6 +907,14 @@ function buildMeshes(w, x0, y0, x1, y1) {
     for (let k = 0; k < M.length; k += 6) ttex.push6(y + (oy + M[k + 1]) / 16, z0 + M[k + 2] * HM_Z, x + (ox + M[k]) / 16, M[k + 3], M[k + 4], M[k + 5] + 4 * cc);
   };
   const ccOf = o => { const c = w.companyById.get(o); return c ? c.colour + 1 : 0; };
+  /* A model on a slope rising a height level towards dir (NE SE SW NW) from lo: a bridge ramp or a lock. The
+     terrain is drawn taller than the models' own scale, so each point is lifted by how far up the slope it is. */
+  const ramped = (M, x, y, lo, dir) => {
+    for (let k = 0; k < M.length; k += 6) {
+      const c = (dir & 1 ? M[k + 1] : M[k]) / 16, t = dir === 1 || dir === 2 ? c : 1 - c;
+      ttex.push6(y + M[k + 1] / 16, lo + t * S + (M[k + 2] - 8 * t) * HM_Z, x + M[k] / 16, M[k + 3], M[k + 4], M[k + 5]);
+    }
+  };
   /* A model on a levelled foundation, as the game builds on slopes. */
   const onFoundation = (mi, x, y, n, wv, e, s, cc) => {
     const lo = Math.min(n, wv, e, s), hi = Math.max(n, wv, e, s);
@@ -855,8 +956,8 @@ function buildMeshes(w, x0, y0, x1, y1) {
       } else if (Math.abs(n - s) > Math.abs(wv - e)) { tri(terrain, W, E, N, g); tri(terrain, W, E, So, g); }
       else { tri(terrain, N, So, W, g); tri(terrain, N, So, E, g); }
 
-      if (uv && (cls === C.RAIL || cls === C.CROSSING || cls === C.RIVER || cls === C.CANAL || cls === C.LOCK)) {
-        /* The texture has the track, the crossing or the water. */
+      if (uv && (cls === C.RAIL || cls === C.CROSSING || cls === C.RIVER || cls === C.CANAL || cls === C.LOCK || (cls === C.ROAD && (!(det >> 4) || gk.includes('t'))))) {
+        /* The texture has the track, the crossing, the road and any tram track, or the water. */
       } else if (uv && cls === C.ROAD) {
         for (let b = 0; b < 4; b++) if (det & (16 << b)) seg(x, y, .5, .5, ...ROADEND[b], 0.1, TRAM, 0.035);
       } else if (cls === C.RAIL || cls === C.CROSSING) {
@@ -871,6 +972,15 @@ function buildMeshes(w, x0, y0, x1, y1) {
         if (any) seg(x, y, .25, .5, .75, .5, 0.5, ROAD, 0.021), seg(x, y, .5, .25, .5, .75, 0.5, ROAD, 0.021);
       } else if (cls === C.RIVER || cls === C.CANAL || cls === C.LOCK) {
         quad(decal, P(x, y, 0, 0, .02), P(x, y, 1, 0, .02), P(x, y, 1, 1, .02), P(x, y, 0, 1, .02), WATER, true);
+      }
+      if (cls === C.RAIL && textured && opts.build && TM.signals && w.signals.has(i)) {
+        const side = w.signal_side_right ? 1 : 0;
+        for (const [image, pos] of signalsOn(det & 63, w.signals.get(i))) {
+          const mi = TM.signals[w.landscape][image];
+          if (mi < 0) continue;
+          const [gx, gy] = SIGNAL_XY[side][pos];
+          model(TM.models[mi], x, y, gx, gy, zOn(x, y, gx / 16, gy / 16));
+        }
       }
       if (!opts.build && cls !== C.TREES) continue;
       const base = Math.max(n, wv, e, s);
@@ -892,9 +1002,13 @@ function buildMeshes(w, x0, y0, x1, y1) {
       } else if (cls === C.INDUSTRY) {
         const col = INDUSTRY[det % INDUSTRY.length], ht = 0.5 + (det * 37 % 7) * 0.12;
         box(solid, y + .04, x + .04, y + .96, x + .96, base, base + ht, col, col.map(v => v * 0.85));
+      } else if (cls === C.BRIDGE_HEAD && bridgeRamp(w, x, y, i) >= 0) {
+        ramped(TM.models[bridgeRamp(w, x, y, i)], x, y, Math.min(n, wv, e, s), (det >> 2) & 3);
+      } else if (cls === C.LOCK && (det & 3) === 0 && layoutModel(w, x, y, i) >= 0) {
+        ramped(TM.models[layoutModel(w, x, y, i)], x, y, Math.min(n, wv, e, s), (det >> 2) & 3);
       } else if (cls === C.STATION && layoutModel(w, x, y, i) >= 0) {
         onFoundation(layoutModel(w, x, y, i), x, y, n, wv, e, s, ccOf(ext));
-      } else if ((cls === C.RAIL_DEPOT || cls === C.ROAD_DEPOT || cls === C.OBJECT) && layoutModel(w, x, y, i) >= 0) {
+      } else if ((cls === C.RAIL_DEPOT || cls === C.ROAD_DEPOT || cls === C.OBJECT || cls === C.SHIP_DEPOT || cls === C.LOCK) && layoutModel(w, x, y, i) >= 0) {
         onFoundation(layoutModel(w, x, y, i), x, y, n, wv, e, s, ccOf(ext));
       } else if (cls === C.STATION) {
         const oc = ownerCol(ext) || hex('#9a9a9a'), st = det & 15;
@@ -939,6 +1053,26 @@ function buildMeshes(w, x0, y0, x1, y1) {
   }
   for (const b of w.bridges) {
     if (b.x1 < x0 || b.x1 >= x1 || b.y1 < y0 || b.y1 >= y1) continue;
+    const kind = bridgeKind(b);
+    if (kind) {
+      /* Each middle tile with the model of its piece, and pillars down to the ground where the bridge has them. */
+      const along = b.x1 !== b.x2, axis = along ? 0 : 1, span = along ? Math.abs(b.x2 - b.x1) : Math.abs(b.y2 - b.y1);
+      const mids = TM.bridge_mid[w.landscape][kind[0]][kind[1]][axis], pil = TM.bridge_pillar[w.landscape][kind[0]][kind[1]][axis];
+      const z = b.z * S, sx = Math.sign(b.x2 - b.x1), sy = Math.sign(b.y2 - b.y1);
+      for (let k = 1; k < span; k++) {
+        const x = b.x1 + sx * k, y = b.y1 + sy * k, piece = bridgePiece(k, span - k);
+        if (mids[piece] >= 0) model(TM.models[mids[piece]], x, y, 0, 0, z);
+        const pc = pil[piece];
+        if (pc) {
+          const col = hex(pc), ground = Math.min(hAt(x, y), hAt(x + 1, y), hAt(x, y + 1), hAt(x + 1, y + 1));
+          if (z - ground > 0.1) for (const off of [0.12, 0.88]) {
+            const px = along ? x + 0.5 : x + off, py = along ? y + off : y + 0.5;
+            box(solid, py - .05, px - .05, py + .05, px + .05, ground, z - 0.02, col);
+          }
+        }
+      }
+      continue;
+    }
     const z = b.z * S + 0.05, col = b.transport === 0 ? hex('#8c3b2e') : b.transport === 1 ? hex('#8d8f94') : hex('#6f6a5f');
     const wx0 = Math.min(b.y1, b.y2), wx1 = Math.max(b.y1, b.y2) + 1, wz0 = Math.min(b.x1, b.x2), wz1 = Math.max(b.x1, b.x2) + 1;
     const along = b.x1 !== b.x2; // spans tile x = world z

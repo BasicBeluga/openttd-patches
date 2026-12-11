@@ -7,6 +7,8 @@ reads the parts that matter for picking sprites out of the PNG sheets:
 
     template NAME(params) { items }
     base_graphics NAME(first_id, "file.png") { items }
+    replacenew [NAME](TYPE, "file.png"[, offset]) { items }    (the extra set; by Action 5 type)
+    if (climate == CLIMATE_...) { ... } else { ... }           (other conditions count as true)
 
 where an item is a real sprite [x, y, w, h, xoff, yoff, FLAGS..., "file"], a template call, or a
 recolour_sprite { from: to; a..b: c..d; } table. Expressions are integer arithmetic only, evaluated
@@ -17,7 +19,7 @@ import os
 import re
 import subprocess
 
-TOKEN = re.compile(r'\s*(?:(0x[0-9A-Fa-f]+|\d+)|("(?:[^"\\]|\\.)*")|([A-Za-z_]\w*)|(\.\.|[-+*/%(){}\[\],;:]))')
+TOKEN = re.compile(r'\s*(?:(0x[0-9A-Fa-f]+|\d+)|("(?:[^"\\]|\\.)*")|([A-Za-z_]\w*)|(\.\.|==|!=|<=|>=|&&|\|\||[-+*/%(){}\[\],;:<>=!&|?.]))')
 
 
 def tokenize(text):
@@ -65,6 +67,9 @@ class Parser:
 		self.t, self.i = tokens, 0
 		self.templates = {}
 		self.sprites = {}  # id -> Sprite or Recolour
+		self.replacements = {}  # replacenew blocks: Action 5 type name -> {offset: Sprite or Recolour}
+		self.climate = 0  # for if (climate == CLIMATE_...) blocks
+		self.taken = True  # whether the last if/else branch was entered
 
 	def peek(self, k=0):
 		return self.t[self.i + k] if self.i + k < len(self.t) else (None, None)
@@ -129,6 +134,41 @@ class Parser:
 				self.take('p', '}')
 				for n, item in enumerate(self.items(body, {}, file)):
 					self.sprites[first + n] = item
+			elif (k, v) == ('id', 'if'):
+				self.take()
+				self.take('p', '(')
+				cond = self.raw_until(')')
+				self.take('p', ')')
+				self.branch(self.condition(cond))
+			elif (k, v) == ('id', 'else'):
+				self.take()
+				if self.taken:
+					if self.peek() == ('id', 'if'):
+						self.take()
+						self.take('p', '(')
+						self.raw_until(')')
+						self.take('p', ')')
+					self.skip_block()
+				elif self.peek() == ('p', '{'):
+					self.branch(True)
+			elif (k, v) == ('p', '}'):
+				self.take()  # end of an if block we entered
+				self.taken = True
+			elif (k, v) == ('id', 'replacenew'):
+				self.take()
+				if self.peek()[0] == 'id' and self.peek(1) == ('p', '('):
+					self.take()  # block name
+				self.take('p', '(')
+				args = self.args()
+				kind = args[0][0][1]
+				file = args[1][0][1] if len(args) > 1 and args[1] and args[1][0][0] == 'str' else ''
+				offset = evaluate(args[2], {}) if len(args) > 2 else 0
+				self.take('p', '{')
+				body = self.raw_until('}')
+				self.take('p', '}')
+				table = self.replacements.setdefault(kind, {})
+				for n, item in enumerate(self.items(body, {}, file)):
+					table[offset + n] = item
 			elif k == 'id' and self.peek(1)[1] in ('{', '('):
 				# grf {...}, replace (...) {...}, other blocks we do not need
 				while self.peek() != ('p', '{'):
@@ -137,6 +177,22 @@ class Parser:
 			else:
 				self.take()
 		return self
+
+	def branch(self, take):
+		self.taken = take
+		if take:
+			self.take('p', '{')
+		else:
+			self.skip_block()
+
+	CLIMATES = {'CLIMATE_TEMPERATE': 0, 'CLIMATE_ARCTIC': 1, 'CLIMATE_TROPICAL': 2, 'CLIMATE_TOYLAND': 3}
+
+	def condition(self, cond):
+		"""Only climate tests matter here; any other condition (platform, version) counts as true."""
+		if len(cond) == 3 and cond[0] == ('id', 'climate') and cond[2][1] in self.CLIMATES:
+			same = self.climate == self.CLIMATES[cond[2][1]]
+			return same if cond[1][1] == '==' else (not same if cond[1][1] == '!=' else True)
+		return True
 
 	def args(self):
 		out = []
@@ -262,6 +318,15 @@ def load(ogfx_dir, root):
 	text = subprocess.run(['cpp', '-P', '-nostdinc', '-undef', '-w', '-I', ogfx_dir, os.path.join(ogfx_dir, root)],
 		check=True, capture_output=True, text=True).stdout
 	return Parser(tokenize(text)).parse().sprites
+
+
+def load_extra(ogfx_dir, climate):
+	"""replacenew blocks of the extra set (ogfxe_extra.pnml) for one climate: {Action 5 type: {offset: sprite}}."""
+	text = subprocess.run(['cpp', '-P', '-nostdinc', '-undef', '-w', '-I', ogfx_dir, os.path.join(ogfx_dir, 'ogfxe_extra.pnml')],
+		check=True, capture_output=True, text=True).stdout
+	p = Parser(tokenize(text))
+	p.climate = climate
+	return p.parse().replacements
 
 
 def load_climates(ogfx_dir, landscape_sprite_h):

@@ -8,22 +8,27 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
 
 - Ground: grass (by density), rough land, rocks, farm fields, snow or desert (by density) and water,
   from the flat ground sprites (src/clear_cmd.cpp, src/table/clear_land.h). Each is unprojected onto the
-  tile, so the 3D view lays it over the terrain whatever the slope.
+  tile, so the 3D view lays it over the terrain whatever the slope. Shores, water on slopes and tunnel
+  entrances are unprojected onto their slope instead; canals get the dikes DrawWaterEdges draws.
 - Rail: every combination of the six track pieces on a flat tile, composed as DrawTrackBits does: one
   combined track and ballast sprite for one piece or two parallel ones, else the junction ground with each
-  piece drawn over it. Level crossings for both axes.
+  piece drawn over it. Level crossings for both axes, and a signal per facing.
 - Road: every combination of the four road halves (src/table/road_land.h), with grass verges, town pavement
-  or snow, as DrawRoadBits does.
+  or snow, as DrawRoadBits does, and tram track along it or on its own.
 - Trees: each tree sprite (fully grown) on two crossed upright quads, with its transparent pixels kept,
   for every tree layout in src/table/tree_land.h.
 - Industries: every original industry tile (src/table/industry_land.h, complete stage) as a textured box
   with a flat, gabled or hipped roof fitted to its sprite, exactly as house_models.py does for houses. A tile
   whose sprite is mostly foliage (plantations, forests) stands upright on two crossed quads instead, as trees do.
-- Stations, depots and objects: each sprite layout in src/table/station_land.h, track_land.h, road_land.h and
-  object_land.h, its ground sprite on the tile and each of its parts fitted with a box inside the part's
-  bounding box. Texels that the game draws in the owner's company colour are marked, so the view can recolour
-  them per company. Layouts with a sprite from OpenGFX's extra set (drive-through stops, waypoints, airports,
-  shores), which this does not read, are left out.
+- Stations, depots, locks and objects: each sprite layout in src/table/station_land.h, track_land.h,
+  road_land.h, water_land.h and object_land.h, its ground sprite on the tile and each of its parts fitted with
+  a box inside the part's bounding box. Texels that the game draws in the owner's company colour are marked,
+  so the view can recolour them per company.
+- Bridges: each piece of each original bridge (src/table/bridge_land.h) and the aqueduct, its sprites
+  unprojected onto the deck and the railings with transparent pixels kept; ramps rise over the head tile.
+
+Sprites come from the base set and the extra set (ogfxe_extra.pnml), whose blocks go where OpenTTD's
+Action 5 handling puts them (src/newgrf/newgrf_act5.cpp).
 
 The result is one JavaScript file with a texture atlas (an 8-bit PNG and a mask: transparent, opaque, or opaque
 in the company colour) and the ground texture coordinates and model triangles.
@@ -57,7 +62,7 @@ class MaskedAtlas(hm.Atlas):
 
 	PAD = 4
 
-	def __init__(self, width=2048):
+	def __init__(self, width=4096):
 		super().__init__(width)
 		self.mask = np.ones((4096, width), np.uint8)
 
@@ -143,9 +148,19 @@ def tree_tables():
 # ---------------------------------------------------------------- ground
 
 def composite(images, layers):
-	"""Draw sprites (id, palette) over each other at the same origin, as DrawGroundSprite does: (indices, origin)."""
-	got = [images.get(sid, pal) for sid, pal in layers if sid]
-	got = [g for g in got if g is not None]
+	"""Draw sprites (id, palette[, (screen dx, dy)]) over each other, by default at the same origin, as
+	DrawGroundSprite does: (indices, origin)."""
+	got = []
+	for layer in layers:
+		if not layer[0]:
+			continue
+		g = images.get(layer[0], layer[1])
+		if g is None:
+			continue
+		if len(layer) > 2:
+			idx, p, sp = g
+			g = (idx, p, ogfx.Sprite(sp.file, sp.x, sp.y, sp.w, sp.h, sp.xoff + layer[2][0], sp.yoff + layer[2][1]))
+		got.append(g)
 	if not got:
 		return None
 	x0 = min(g[2].xoff for g in got)
@@ -169,6 +184,68 @@ def ground_entry(images, atlas, layers):
 	tex = hm.fill_holes(tex)
 	ox, oy = atlas.add(tex)
 	return [round(float(v), 2) for k in range(4) for v in (ox + uv[k][0], oy + uv[k][1])], tex
+
+
+def ground_entry_sloped(images, atlas, layers, corners):
+	"""As ground_entry, for a ground sprite drawn on a slope: corners are the heights of N, W, S, E in game units.
+
+	The sprite is sampled over the tile with each point's height interpolated between the corners, so the texture
+	lies on the tile however the slope is split into triangles; it is stored like a flat one (same corner uvs)."""
+	c = composite(images, layers)
+	if c is None:
+		return None
+	idx, (ox, oy) = c
+	tw = th = 36
+	zn, zw, zs, ze = corners
+	u = (np.arange(tw) + 0.5) / tw
+	v = 1 - (np.arange(th) + 0.5) / th  # row 0 is the E-S edge, as in face_texture
+	U, V = np.meshgrid(u, v)
+	z = zn * (1 - U) * (1 - V) + zw * U * (1 - V) + zs * U * V + ze * (1 - U) * V
+	x, y = U * 16, V * 16
+	ix = np.floor((y - x) * 2 - ox).astype(int)
+	iy = np.floor(x + y - z - oy).astype(int)
+	ok = (ix >= 0) & (iy >= 0) & (ix < idx.shape[1]) & (iy < idx.shape[0])
+	tex = np.zeros((th, tw), np.uint8)
+	tex[ok] = idx[iy[ok], ix[ok]]
+	tex = hm.fill_holes(tex)
+	ax, ay = atlas.add(tex)
+	uv = [(0, th), (tw, th), (tw, 0), (0, 0)]
+	return [round(float(v), 2) for k in range(4) for v in (ax + uv[k][0], ay + uv[k][1])], tex
+
+
+def slope_corners(tileh):
+	"""Heights of corners N, W, S, E (game units, 8 a level) of a slope (bits W 1, S 2, E 4, N 8, steep 16)."""
+	bits = [8, 1, 2, 4]
+	h = [8 if tileh & b else 0 for b in bits]
+	if tileh & 16:  # steep: the corner opposite the low one is two levels up
+		low = [k for k in range(4) if not tileh & bits[k]][0]
+		h[(low + 2) % 4] = 16
+	return h
+
+
+# Where OpenTTD puts each block of the extra set (Action 5 types, src/newgrf/newgrf_act5.cpp), by sprite constant.
+EXTRA_BASES = {'OTTD_GUI': 'SPR_OPENTTD_BASE', 'PRE_SIGNAL': 'SPR_SIGNALS_BASE', 'PRE_SIGNAL_SEMAPHORE_PBS': 'SPR_SIGNALS_BASE',
+	'CANALS': 'SPR_CANALS_BASE', 'TRAMWAY': 'SPR_TRAMWAY_BASE', 'RAILTYPE_TUNNELS': 'SPR_RAILTYPE_TUNNEL_BASE',
+	'AIRPORTS': 'SPR_AIRPORTX_BASE', 'ROAD_STOPS': 'SPR_ROADSTOP_BASE', 'ROAD_WAYPOINTS': 'SPR_ROAD_WAYPOINTS_BASE',
+	'BRIDGE_DECKS': 'SPR_BRIDGE_DECKS_BASE', 'OVERLAY_ROCKS': 'SPR_OVERLAY_ROCKS_BASE', 'AQUEDUCTS': 'SPR_AQUEDUCT_BASE',
+	'ONE_WAY_ROAD': 'SPR_ONEWAY_BASE'}
+SHORE_SLOTS = [0, 5, 7, 10, 11, 13, 14, 15, 16, 17]  # the extra set's ten shores (newgrf_act5.cpp)
+ORIGINAL_SHORES = {1: 1, 2: 2, 6: 3, 0: 4, 4: 6, 3: 8, 7: 9, 5: 12}  # SPR_ORIGINALSHORE_START + n -> SPR_SHORE_BASE + k
+SHORE_OF_SLOPE = [0, 1, 2, 3, 4, 16, 6, 7, 8, 9, 17, 11, 12, 13, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 10, 15]
+
+
+def add_extra(table, extra, c):
+	"""Put the extra set's sprites into a climate's sprite table where OpenTTD loads them."""
+	for kind, sprites in extra.items():
+		if kind == 'COAST_TILES_BASEGFX':
+			for n, sp in sprites.items():
+				table[c['SPR_SHORE_BASE'] + SHORE_SLOTS[n]] = sp
+		elif kind in EXTRA_BASES and c.get(EXTRA_BASES[kind]) is not None:
+			for n, sp in sprites.items():
+				table[c[EXTRA_BASES[kind]] + n] = sp
+	for n, k in ORIGINAL_SHORES.items():
+		if c['SPR_ORIGINALSHORE_START'] + n in table:
+			table[c['SPR_SHORE_BASE'] + k] = table[c['SPR_ORIGINALSHORE_START'] + n]
 
 
 TRACK_X, TRACK_Y, TRACK_UPPER, TRACK_LOWER, TRACK_LEFT, TRACK_RIGHT = 1, 2, 4, 8, 16, 32
@@ -228,12 +305,168 @@ def build_ground(images, atlas, c, consts_arrays):
 		put(f'road{bits}', [(base, 0)])
 		put(f'roadp{bits}', [(base - NUM_SLOPES, 0)])
 		put(f'roads{bits}', [(base + NUM_SLOPES, 0)])
+	# Tram track: on its own (on grass), or along town and plain road, as DrawRoadOverlays draws it.
+	for t in range(1, 16):
+		over = (c['SPR_TRAMWAY_OVERLAY'] + ROAD_OFFSETS[t], 0)
+		put(f'tramg{t}', [(c['SPR_TRAMWAY_TRAM'] + ROAD_OFFSETS[t], 0), over])
+		for bits in range(1, 16):
+			if t & ~bits:
+				continue  # track off the road is rare: the 3D view draws those with lines
+			base = c['SPR_ROAD_Y'] + ROAD_OFFSETS[bits]
+			put(f'road{bits}t{t}', [(base, 0), over])
+			put(f'roadp{bits}t{t}', [(base - NUM_SLOPES, 0), over])
 	for axis in range(2):  # rail axis
 		base = c['SPR_CROSSING_OFF_X_RAIL'] + axis
 		put(f'cross{axis}', [(base, 0)])
 		put(f'crossp{axis}', [(base + 4, 0)])
 		put(f'crosss{axis}', [(base + 8, 0)])
+	# Water on the slope of a river or a lock's middle, by slope (NW, SW, SE, NE).
+	for tileh, name in ((9, 'SPR_WATER_SLOPE_Y_DOWN'), (3, 'SPR_WATER_SLOPE_X_UP'), (6, 'SPR_WATER_SLOPE_Y_UP'), (12, 'SPR_WATER_SLOPE_X_DOWN')):
+		e = ground_entry_sloped(images, atlas, [(c[name], 0)], slope_corners(tileh))
+		if e is not None:
+			out[f'waterslope{tileh}'], texs[f'waterslope{tileh}'] = e
+	# Canals: water with dikes on the edges without water next to them, as DrawWaterEdges draws them.
+	# canal{wa}_{inner}: wa has a bit per edge with water (NE, SE, SW, NW); inner a bit per corner (E, S, W, N)
+	# where both edges have water but the tile across the corner does not.
+	dikes = c['SPR_CANAL_DIKES_BASE']
+	for wa in range(16):
+		pairs = [k for k, m in enumerate((3, 6, 12, 9)) if wa & m == m]
+		for sub in range(1 << len(pairs)):
+			inner = sum(1 << k for j, k in enumerate(pairs) if sub >> j & 1)
+			layers = [(c['SPR_FLAT_WATER_TILE'], 0)]
+			layers += [(dikes + k, 0) for k in range(4) if not wa >> k & 1]
+			layers += [(dikes + 4 + k, 0) for k, m in enumerate((3, 6, 12, 9)) if not wa & m]
+			layers += [(dikes + 8 + k, 0) for k in range(4) if inner >> k & 1]
+			put(f'canal{wa}_{inner}', layers)
+	# Tunnel entrances (rail, road; by direction): the rear sprite on the slope, the portal's front over it as drawn
+	# at the tile's south corner. The tile rises towards the tunnel.
+	front_at = tuple(int(v) for v in hm.screen((15, 15, 0)))
+	for transport, base in ((0, c['SPR_TUNNEL_ENTRY_REAR_RAIL']), (1, c['SPR_TUNNEL_ENTRY_REAR_ROAD'])):
+		for d, tileh in enumerate((12, 6, 3, 9)):
+			image = base + d * 2
+			e = ground_entry_sloped(images, atlas, [(image, 0), (image + 1, 0, front_at)], slope_corners(tileh))
+			if e is not None:
+				out[f'tunnel{transport}{d}'], texs[f'tunnel{transport}{d}'] = e
+	for tileh in range(1, 31):
+		if 14 < tileh and tileh not in (23, 27, 29, 30):  # only these steep slopes exist
+			continue
+		e = ground_entry_sloped(images, atlas, [(c['SPR_SHORE_BASE'] + SHORE_OF_SLOPE[tileh], 0)], slope_corners(tileh))
+		if e is not None:
+			out[f'shore{tileh}'], texs[f'shore{tileh}'] = e
 	return out, texs
+
+
+# ---------------------------------------------------------------- bridges
+
+BRIDGE_TYPES = 13  # the original bridges; NewGRF bridges with their own sprites keep the plain deck
+
+
+def bridge_tables(consts):
+	"""Per original bridge type, its seven piece tables (north, south, inner north, inner south, middle odd,
+	middle even, heads) as lists of (sprite, palette), from src/table/bridge_land.h."""
+	text = re.sub(r'/\*.*?\*/|//[^\n]*', '', open(os.path.join(REPO, 'src/table/bridge_land.h')).read(), flags=re.S)
+	arrays = {}
+	for name, body in re.findall(r'static const PalSpriteID (\w+)\[\] = \{(.*?)\n\};', text, re.S):
+		arrays[name] = [(sprite_expr(a, consts)[0], sprite_expr(b, consts)[0] or 0) for a, b in re.findall(r'\{\s*([^,{}]+?)\s*,\s*([^,{}]+?)\s*\}', body)]
+	groups = {name: re.findall(r'\w+', body) for name, body in re.findall(r'static const std::span<const PalSpriteID> (\w+)\[\] = \{(.*?)\};', text, re.S)}
+	order = re.findall(r'\w+', re.search(r'_bridge_sprite_table\[MAX_BRIDGES\] = \{(.*?)\};', text, re.S).group(1))
+	return [[arrays[n] for n in groups[g]] for g in order[:BRIDGE_TYPES]], arrays['_aqueduct_sprites']
+
+
+def sample_face(idx, origin, P0, a, b, keep=None, density=2.0):
+	"""Texture of the parallelogram P0 + u a + v b (u, v in 0..1) as the sprite shows it, transparent pixels
+	kept; keep(points) can drop texels by their 3D position. Returns (tex, mask) or None if nothing shows."""
+	P0, a, b = (np.array(v, float) for v in (P0, a, b))
+	tw = max(2, int(np.ceil(np.linalg.norm(a) * density)))
+	th = max(2, int(np.ceil(np.linalg.norm(b) * density)))
+	U, V = np.meshgrid((np.arange(tw) + 0.5) / tw, (np.arange(th) + 0.5) / th)
+	pts = P0 + U[..., None] * a + V[..., None] * b
+	ix = np.floor((pts[..., 1] - pts[..., 0]) * 2 - origin[0]).astype(int)
+	iy = np.floor(pts[..., 0] + pts[..., 1] - pts[..., 2] - origin[1]).astype(int)
+	ok = (ix >= 0) & (iy >= 0) & (ix < idx.shape[1]) & (iy < idx.shape[0])
+	tex = np.zeros((th, tw), np.uint8)
+	tex[ok] = idx[iy[ok], ix[ok]]
+	if keep is not None:
+		tex[~keep(pts)] = 0
+	if not (tex != 0).any():
+		return None
+	return tex, (tex != 0)
+
+
+def face_tris(atlas, cc, got, P0, a, b, light):
+	tex, mask = got
+	m = mask.astype(np.uint8)
+	if cc:
+		m = np.where(np.isin(tex, CC_INDICES) & (m > 0), 2, m)
+	ox, oy = atlas.add(tex, m)
+	th, tw = tex.shape
+	P0, a, b = (np.array(v, float) for v in (P0, a, b))
+	corners = [(P0, 0, 0), (P0 + a, tw, 0), (P0 + a + b, tw, th), (P0 + b, 0, th)]
+	q = [(*map(float, p), ox + u, oy + v, light) for p, u, v in corners]
+	return [q[0], q[1], q[2], q[0], q[2], q[3]]
+
+
+def swap_axes(v):
+	return (v[1], v[0], v[2])
+
+
+def bridge_middle_model(images, atlas, back, front, axis):
+	"""A middle piece along x (axis 0) or y (1), in game units with the deck at z = 0. The back sprite gives the
+	deck, the far railing above it and the fascia below; the front sprite the near railing."""
+	tris = []
+	sw = (lambda v: v) if axis == 0 else swap_axes
+	for (sid, pal), y_at in ((back, 0), (front, 12)):
+		g = images.get(sid, pal) if sid else None
+		if g is None:
+			continue
+		idx, _, s = g
+		# Sprites are drawn at the tile corner (y_at further for the front), 3 units below the deck.
+		ox, oy = hm.screen(sw((0, y_at, -3)))
+		origin = (ox + s.xoff, oy + s.yoff)
+		faces = []
+		if y_at == 0:
+			faces.append(((0, 0, 0), (16, 0, 0), (0, 16, 0), 1.0))  # deck
+			faces.append(((0, 0, 0), (16, 0, 0), (0, 0, 40), 0.85))  # far railing
+			faces.append(((0, 16, -24), (16, 0, 0), (0, 0, 24), 0.9))  # fascia below the deck
+		else:
+			faces.append(((0, 16, -24), (16, 0, 0), (0, 0, 64), 0.9))  # near railing
+		for P0, a, b, light in faces:
+			P0, a, b = sw(P0), sw(a), sw(b)
+			got = sample_face(idx, origin, P0, a, b)
+			if got is not None:
+				tris += face_tris(atlas, False, got, P0, a, b, light)
+	return tris
+
+
+def bridge_head_model(images, atlas, sid, pal, direction):
+	"""A bridge ramp: deck rising 8 units over the tile towards the bridge, which lies in this direction (0 NE,
+	1 SE, 2 SW, 3 NW), with the railing above it and the fascia below. Origin at the tile's lowest corner."""
+	g = images.get(sid, pal) if sid else None
+	if g is None:
+		return []
+	idx, _, s = g
+	axis = direction & 1  # NE/SW along x
+	sw = (lambda v: v) if axis == 0 else swap_axes
+	up = direction in (1, 2)  # towards +x / +y the ramp rises with the coordinate
+	ramp = lambda t: 8 * t / 16 if up else 8 * (16 - t) / 16
+
+	def deck_z(pts):
+		t = pts[..., axis]
+		return ramp(t)
+	origin = (s.xoff, s.yoff)
+	r0, r1 = ramp(0), ramp(16)
+	faces = [
+		((0, 0, r0), (16, 0, r1 - r0), (0, 16, 0), 1.0, None),
+		((0, 0, 0), (16, 0, 0), (0, 0, 48), 0.85, lambda p: p[..., 2] > deck_z(p) + 0.5),
+		((0, 16, -16), (16, 0, 0), (0, 0, 32), 0.9, lambda p: p[..., 2] < deck_z(p) - 0.5),
+	]
+	tris = []
+	for P0, a, b, light, keep in faces:
+		P0, a, b = sw(P0), sw(a), sw(b)
+		got = sample_face(idx, origin, P0, a, b, keep)
+		if got is not None:
+			tris += face_tris(atlas, False, got, P0, a, b, light)
+	return tris
 
 
 # ---------------------------------------------------------------- trees
@@ -360,7 +593,7 @@ def read_layouts(path, consts, seq_macro):
 				continue
 			items.append((*row[:6], sid, pal, cc))
 		seqs[name] = items
-	for m in re.finditer(r'DrawTileSpriteSpan>?\s+(\w+)(?:\[\])?\s*=?\s*\{', text):
+	for m in re.finditer(r'DrawTileSpriteSpan[^;{=()&]*?\s(\w+)(?:\[\])?\s*=?\s*\{', text):
 		start = m.end()
 		depth, j = 1, start
 		while depth:
@@ -381,7 +614,7 @@ def span_lines(body, consts):
 		elif macro in ('TILE_SPRITE_LINE', 'TILE_SPRITE_LINE_NOTHING'):
 			g, cc = sprite_expr(a[0], consts)
 			lines.append((g, cc, a[1].strip() if len(a) > 1 else None))
-		elif macro == '{' and a and a[0].startswith('{') and '{' not in a[0][1:]:
+		elif macro == '{' and a and a[0].startswith('{') and '{' not in a[0][1:] and '(' not in a[0]:
 			img = split_args(a[0].strip('{} '))
 			g, cc = sprite_expr(img[0], consts)
 			lines.append((g, cc, a[1].strip() if len(a) > 1 else None))
@@ -518,6 +751,9 @@ def main():
 
 	consts = hm.sprite_constants()
 	tables = ogfx.load_climates(args.ogfx, os.path.join(REPO, 'src/table/landscape_sprite.h'))
+	for climate in range(4):
+		tables[climate] = dict(tables[climate])
+		add_extra(tables[climate], ogfx.load_extra(args.ogfx, climate), consts)
 	images = {c: hm.SpriteImages(args.ogfx, tables[c]) for c in range(4)}
 	atlas = MaskedAtlas()
 	arrays = (array_values('src/table/clear_land.h', '_clear_land_sprites_grass', consts),
@@ -533,10 +769,6 @@ def main():
 			palette = hm.merged_palette(next(iter(images[climate].sheets.values()))[1])
 		ground.append(g)
 		ground_colours.append({k: colour_of(t, palette) for k, t in texs.items()})
-	# Coasts: the shore sprites are in OpenGFX's extra set, which this does not read; use the tropical sand.
-	for climate in range(4):
-		ground[climate]['sand'] = ground[2]['snow3']
-		ground_colours[climate]['sand'] = ground_colours[2]['snow3']
 
 	models, model_ids, colours, heights = [], {}, [], []
 
@@ -599,7 +831,7 @@ def main():
 	tr_seqs, tr_spans = read_layouts('src/table/track_land.h', consts, seq_track)
 	rd_seqs, rd_spans = read_layouts('src/table/road_land.h', consts, seq_road)
 	ob_seqs, ob_spans = read_layouts('src/table/object_land.h', consts, seq_object)
-	station_spans = ['_station_display_datas_rail', None, '_station_display_datas_truck', '_station_display_datas_bus',
+	station_spans = ['_station_display_datas_rail', '_station_display_datas_airport', '_station_display_datas_truck', '_station_display_datas_bus',
 		'_station_display_datas_oilrig', '_station_display_datas_dock', '_station_display_datas_buoy',
 		'_station_display_datas_waypoint', '_station_display_datas_road_waypoint']  # by StationType
 
@@ -618,14 +850,84 @@ def main():
 			tris = layout_model(images, atlas, ground, gcc, seq)
 			out.append(add_model(tris, None) if tris else -1)
 		return out
-	stations, rail_depots, road_depots, objects, hq = [], [], [], [], []
+	# Signals: a green electric block signal per facing (SignalOffsets: to SW, NE, SE, NW, E, W, S, N), upright.
+	signals = []
+	for climate in range(4):
+		row = []
+		for image in range(8):
+			sid = consts['SPR_ORIGINAL_SIGNALS_BASE'] + image * 2 + 1
+			tris, col = tree_model(images[climate], atlas, sid, 0, {})
+			row.append(add_model(tris, None) if tris else -1)
+		signals.append(row)
+
+	# Ship depots and locks (water_land.h). Their water is the ground texture; a lock's walls are offsets from
+	# SPR_LOCK_BASE (the variant for locks at sea level).
+	wa_seqs, wa_spans = read_layouts('src/table/water_land.h', consts, seq_station)
+	for name in wa_seqs:
+		if name.startswith('_lock_display'):
+			wa_seqs[name] = [p[:6] + (consts['SPR_LOCK_BASE'] + p[6],) + p[7:] for p in wa_seqs[name]]
+	water_lines = {k: [(0, False, line[2]) if line else None for line in v] for k, v in wa_spans.items()}
+
+	# Airport tiles that animate (radar, wind sock) have a layout per frame instead; take the first.
+	airport = list(st_spans['_station_display_datas_airport'])
+	for gfx, name in ((31, 'radar_grass_fence_sw'), (39, 'flag_grass_fence_ne'), (51, 'radar_fence_sw'),
+			(52, 'radar_fence_ne'), (73, 'flag_grass_fence_ne_2')):
+		airport[gfx] = st_spans['_station_display_datas_airport_' + name][0]
+	st_spans['_station_display_datas_airport'] = airport
+	stations, rail_depots, road_depots, objects, hq, ship_depots, locks = [], [], [], [], [], [], []
 	for climate in range(4):
 		im = images[climate]
-		stations.append([span_models(im, st_spans[n], st_seqs) if n else [] for n in station_spans])
+		stations.append([span_models(im, st_spans[n], st_seqs) for n in station_spans])
 		rail_depots.append(span_models(im, tr_spans['_depot_gfx_table'], tr_seqs))
 		road_depots.append(span_models(im, rd_spans['_road_depot'], rd_seqs))
 		objects.append(span_models(im, ob_spans['_objects'], ob_seqs))
 		hq.append(span_models(im, ob_spans['_object_hq'], ob_seqs, hq=True))
+		ship_depots.append(span_models(im, water_lines['_shipdepot_display_data'], wa_seqs))
+		locks.append(span_models(im, water_lines['_lock_display_data'], wa_seqs))
+
+	# Bridges: per type, transport (rail, road) and axis, a model per middle piece, and per direction and ground
+	# (sloped, flat) a ramp; aqueducts (transport 2) from their own sprites. Pillars are drawn as plain columns
+	# in the colour of the pillar sprite.
+	btables, aqueduct = bridge_tables(consts)
+	bridge_mid, bridge_pillar, bridge_head = [], [], []
+	for climate in range(4):
+		im = images[climate]
+		mids, pillars, heads = [], [], []
+		for pieces in btables + [None]:
+			m_t, p_t, h_t = [], [], []
+			for transport in (0, 1) if pieces else (2,):
+				m_a, p_a = [], []
+				for axis in (0, 1):
+					m_p, p_p = [], []
+					for piece in range(6):
+						row = (pieces[piece][(0 if transport == 0 else 8) + 4 * axis:][:4] if pieces else aqueduct[4 * axis:4 * axis + 4])
+						tris = bridge_middle_model(im, atlas, row[0], row[1], axis)
+						m_p.append(add_model(tris, None) if tris else -1)
+						pg = im.get(*row[2]) if row[2][0] else None
+						p_p.append(colour_of(pg[0][pg[0] != 0], palette) if pg is not None else None)
+					m_a.append(m_p)
+					p_a.append(p_p)
+				h_d = []
+				for direction in range(4):
+					h_f = []
+					for flat in (0, 1):
+						k = (6 - direction) % 4
+						if pieces:
+							sid, pal = pieces[6][(0 if transport == 0 else 8) + k + 4 * flat]
+						else:
+							sid, pal = aqueduct[8 + k]
+						tris = bridge_head_model(im, atlas, sid, pal, direction)
+						h_f.append(add_model(tris, None) if tris else -1)
+					h_d.append(h_f)
+				m_t.append(m_a)
+				p_t.append(p_a)
+				h_t.append(h_d)
+			mids.append(m_t)
+			pillars.append(p_t)
+			heads.append(h_t)
+		bridge_mid.append(mids)
+		bridge_pillar.append(pillars)
+		bridge_head.append(heads)
 
 	png, aw, ah = atlas.png(palette)
 	mask = atlas.mask_png(ah)
@@ -644,6 +946,17 @@ def main():
 		# objects[climate][transmitter, lighthouse, statue, owned land], hq[climate][size * 4 + part (y * 2 + x)]:
 		# models, or -1. Texels in the company colour have alpha 128 in the mask.
 		stations=stations, rail_depots=rail_depots, road_depots=road_depots, objects=objects, hq=hq,
+		# bridge_mid[climate][bridge type, or 13 for aqueducts][transport: rail, road; aqueducts only water]
+		#   [axis x, y][piece north, south, inner north, inner south, middle odd, middle even]: model with the deck
+		#   at z = 0; bridge_pillar[...]: the same, the pillars' colour or null; bridge_head[climate][type][transport]
+		#   [direction NE SE SW NW][sloped, flat]: ramp model rising 8 units towards the bridge from the tile's
+		#   lowest corner.
+		# ship_depots[climate][axis * 2 + part (north, south)], locks[climate][part (middle, lower, upper) * 4 +
+		#   direction (uphill: NE SE SW NW)]: models without their water, which is the ground texture.
+		ship_depots=ship_depots, locks=locks,
+		# signals[climate][facing]: an upright signal standing at its foot (0, 0).
+		signals=signals,
+		bridge_mid=bridge_mid, bridge_pillar=bridge_pillar, bridge_head=bridge_head,
 	)
 	with open(args.out, 'w') as f:
 		f.write('/* 3D view textures and models derived from OpenGFX sprites. OpenGFX is GPL v2: https://github.com/OpenTTD/OpenGFX\n')

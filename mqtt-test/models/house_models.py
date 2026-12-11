@@ -50,7 +50,7 @@ def screen(p):
 def sprite_constants():
 	consts = {}
 	for path in ('src/table/sprites.h',):
-		for name, val in re.findall(r'static const (?:SpriteID|PaletteID|uint)\s+(\w+)\s*=\s*([^;]+);', open(os.path.join(REPO, path)).read()):
+		for name, val in re.findall(r'static (?:const|constexpr) (?:SpriteID|PaletteID|CursorID|uint|uint8_t|uint16_t|uint32_t)\s+(\w+)\s*=\s*([^;]+);', open(os.path.join(REPO, path)).read()):
 			consts[name] = val.strip()
 
 	def value(name, depth=0):

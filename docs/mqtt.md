@@ -89,23 +89,29 @@ A snapshot of the whole map, retained so a viewer that connects later gets it. J
 
 - `size_x`, `size_y`, `date`, `year`, `tick`, `landscape` (0 temperate, 1 arctic, 2 tropic, 3 toyland), `snow_line` (arctic only, else `-1`).
 - `data`: four planes of `size_x × size_y` bytes each, in tile index order (x fastest): `height` (tile corner height level, capped at 255), `class`, `detail` and `extra`. Deflated with zlib (`encoding` `deflate+base64`; browsers inflate it with `DecompressionStream('deflate')`), or plain `base64` in a build without zlib. A 256×256 map is about 70 kB, a 4096×4096 one about 18 MB.
-- `towns` (name, position, population), `industries` (name, type, position, size), `industry_types` (type id → name), `companies` (name, colour index) and `bridges` (both ends, deck height level, transport type 0 rail / 1 road / 2 water, owner).
-- `industry_gfx` and `station_gfx`, both `true`: industry tiles carry their tile graphics in `extra`, and station tiles theirs in the high nibble of `detail`. Snapshots from before these were added lack them; there, those bits are 0.
+- `towns` (name, position, population), `industries` (name, type, position, size), `industry_types` (type id → name), `companies` (name, colour index) and `bridges` (both ends, deck height level, transport type 0 rail / 1 road / 2 water, bridge type (0 for aqueducts), owner).
+- `industry_gfx` and `station_gfx`, both `true`: industry tiles carry their tile graphics in `extra`, and station tiles theirs in the high nibble of `detail`.
+- `airport_gfx`, `water_gfx` and `rail_signals`, all `true`: airport tiles carry the high four bits of their tile graphics in the high nibble of `extra`; ship depots and locks carry their part and direction in `detail`; rail tiles with signals carry which signals are present in the high nibble of `extra`. On those tiles the owner is a company, so it fits in the low nibble (an airport left without one has 15).
+- `signal_side_right`: whether signals stand on the right of the track (the game setting).
+
+Snapshots from before these fields were added lack them; there, those bits are 0.
 
 | `class` | Tile | `detail` | `extra` |
 |---|---|---|---|
 | 0 | void (map border) | | |
 | 1–6 | grass, rough land, rocks, farm fields, snow, desert | density 0–3 | field type (fields) |
 | 7 | trees | count (bits 0–2), ground (bits 4–6) | tree type |
-| 8–13 | sea, coast, river, canal, lock, ship depot | | owner |
+| 8–11 | sea, coast, river, canal | | owner |
+| 12 | lock | part (bits 0–1: middle, lower, upper), direction uphill (bits 2–3) | owner |
+| 13 | ship depot | axis (bit 0), part (bit 1: north, south) | owner |
 | 14 | house | residents per tile | house type (low byte) |
 | 15 | industry | industry type | tile graphics: the original industry tile drawn (for a NewGRF tile, the original tile it substitutes), 255 for none |
-| 16 | rail | track bits (X, Y, upper, lower, left, right), bit 6 signals | owner |
+| 16 | rail | track bits (X, Y, upper, lower, left, right), bit 6 signals | owner; with signals, which of the tile's four are present in the high nibble |
 | 17 | rail depot | entrance direction | owner |
 | 18 | road | road bits (NW, SW, SE, NE), tram bits in the high nibble | owner |
 | 19 | level crossing | road axis (0 along x) | owner |
 | 20 | road depot | entrance direction | owner |
-| 21 | station | type (bits 0–3): rail, airport, truck, bus, oil rig, dock, buoy, rail waypoint, road waypoint; tile graphics (bits 4–7; a NewGRF rail station or waypoint layout as the plain platform of its axis, airports 0) | owner |
+| 21 | station | type (bits 0–3): rail, airport, truck, bus, oil rig, dock, buoy, rail waypoint, road waypoint; tile graphics (bits 4–7; a NewGRF rail station or waypoint layout as the plain platform of its axis; for airports the low four bits, a NewGRF airport tile as the tile it substitutes) | owner; for airports, the high four bits of the tile graphics in the high nibble |
 | 22, 23 | tunnel entrance, bridge head | transport type (bits 0–1), direction (bits 2–3) | owner |
 | 24 | object | object type (transmitter, lighthouse, statue, owned land, HQ, then NewGRF objects) | owner |
 
@@ -187,11 +193,15 @@ file the option is hidden.
 - **Ground.** Grass (by density), rough land (in the game's five variants), rocks, farm fields
   (by field type), snow or desert (by density) and water are textured with their flat ground
   sprite, unprojected onto the tile and laid over the terrain whatever its slope, and lit by the
-  slope. Coasts use the tropical sand (the shore sprites are in OpenGFX's extra set).
+  slope. Coasts, rivers flowing down a slope and tunnel entrances have the sprite of their slope,
+  unprojected onto the slope itself. Canals have dikes along the edges and corners without water
+  next to them, as `DrawWaterEdges` draws them.
 - **Rail and road.** Every combination of track pieces is composed as `DrawTrackBits` does (one
   combined sprite for a single piece or two parallel ones, else the junction ground with each piece
   over it); roads have grass verges, pavement for town roads, or snow above the snow line; level
-  crossings and bridge ends get theirs too. Tram track stays a line.
+  crossings get theirs too. Tram track is drawn over the road (or on its own); track that leaves
+  the road, which is rare, stays a line. Signals stand where `DrawSignals` puts them, as a green
+  electric block signal whatever their kind (needs `rail_signals`).
 - **Trees.** Each tree is its fully grown sprite on two crossed upright quads with its transparent
   pixels kept; the tile's hash picks the layout of sprites and positions as `DrawTreeTileOverlay`
   does.
@@ -199,17 +209,23 @@ file the option is hidden.
   house. Tiles whose sprite is mostly foliage (plantations, forests) stand upright as trees do.
   A NewGRF industry tile shows the original tile it substitutes. Needs `industry_gfx` in the
   snapshot; older ones keep blocks.
-- **Stations, depots and objects.** Rail stations, bay road stops, docks, buoys, train and road
-  depots, transmitters, lighthouses, statues, owned land and company headquarters are built from
-  the game's sprite layouts: the ground sprite, and each part fitted with a box in its bounding
-  box. Parts the game draws in the owner's colour take that company's colour. The snapshot does not
-  say how big a headquarters is, so all are drawn medium-sized. Stations need `station_gfx`;
-  airports, drive-through stops and waypoints (their sprites are in OpenGFX's extra set) keep
-  blocks.
+- **Stations, depots and objects.** Rail stations and waypoints, airports, bay and drive-through
+  road stops, road waypoints, docks, buoys, train, road and ship depots, locks, transmitters,
+  lighthouses, statues, owned land and company headquarters are built from the game's sprite
+  layouts: the ground sprite, and each part fitted with a box in its bounding box. Parts the game
+  draws in the owner's colour take that company's colour. The snapshot does not say how big a
+  headquarters is, so all are drawn medium-sized. Stations need `station_gfx`, airports
+  `airport_gfx`, ship depots and locks `water_gfx`; older snapshots keep blocks.
+- **Bridges.** Each middle tile is the sprite of its piece (as `CalcBridgePiece` picks it) on
+  three planes, with see-through parts kept: the deck, the railing behind it and the side below
+  it, and the near railing in front. The ramps rise over the head tile, and pillars stand where the
+  bridge has them. Original rail and road bridges and aqueducts; NewGRF bridges keep a plain deck.
 
 Seen from afar, the coarser levels of detail use each texture's and model's mean colour, so the
 map looks the same as you zoom out. `mqtt-test/models/tile_models.py` makes the file, from the same
-OpenGFX checkout as the houses (it uses `house_models.py` for the model fitting):
+OpenGFX checkout as the houses (it uses `house_models.py` for the model fitting). It reads the
+base set and the extra set (`ogfxe_extra.pnml`, for shores, airports, drive-through stops, road
+waypoints, signals, trams, canals and locks), placing each extra block where OpenTTD loads it:
 
 ```bash
 python3 mqtt-test/models/tile_models.py /tmp/opengfx --preview /tmp/tile-preview

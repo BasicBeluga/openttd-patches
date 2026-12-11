@@ -23,6 +23,7 @@
 #include "../tree_map.h"
 #include "../water_map.h"
 #include "../rail_map.h"
+#include "../rail_settings.h"
 #include "../road_map.h"
 #include "../station_map.h"
 #include "../bridge_map.h"
@@ -32,6 +33,7 @@
 #include "../town.h"
 #include "../industry_map.h"
 #include "../industry.h"
+#include "../newgrf_airporttiles.h"
 #include "../object_map.h"
 #include "../company_base.h"
 #include "../house.h"
@@ -470,12 +472,23 @@ static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t
 			extra = static_cast<uint8_t>(GetTreeType(t));
 			break;
 		case TileType::Water:
-			if (IsShipDepot(t)) cls = MTC_SHIP_DEPOT;
-			else if (IsLock(t)) cls = MTC_LOCK;
-			else if (IsCoast(t)) cls = MTC_COAST;
-			else if (IsRiver(t)) cls = MTC_RIVER;
-			else if (IsCanal(t)) cls = MTC_CANAL;
-			else cls = MTC_SEA;
+			/* Ship depots carry their axis (bit 0) and part (bit 1), locks their part (bits 0-1: middle, lower,
+			 * upper) and direction (bits 2-3), so the 3D view can pick a model. */
+			if (IsShipDepot(t)) {
+				cls = MTC_SHIP_DEPOT;
+				detail = static_cast<uint8_t>(to_underlying(GetShipDepotAxis(t)) | (to_underlying(GetShipDepotPart(t)) << 1));
+			} else if (IsLock(t)) {
+				cls = MTC_LOCK;
+				detail = static_cast<uint8_t>(to_underlying(GetLockPart(t)) | (to_underlying(GetLockDirection(t)) << 2));
+			} else if (IsCoast(t)) {
+				cls = MTC_COAST;
+			} else if (IsRiver(t)) {
+				cls = MTC_RIVER;
+			} else if (IsCanal(t)) {
+				cls = MTC_CANAL;
+			} else {
+				cls = MTC_SEA;
+			}
 			extra = owner();
 			break;
 		case TileType::Railway:
@@ -487,6 +500,8 @@ static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t
 				detail = static_cast<uint8_t>(GetTrackBits(t)) | (HasSignals(t) ? 0x40 : 0);
 			}
 			extra = owner();
+			/* Which of the tile's four signals are present, over the owner (always a company, below 16). */
+			if (cls == MTC_RAIL && HasSignals(t)) extra = static_cast<uint8_t>((extra & 15) | (GetPresentSignals(t) << 4));
 			break;
 		case TileType::Road:
 			if (IsRoadDepot(t)) {
@@ -516,14 +531,22 @@ static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t
 		case TileType::Station: {
 			cls = MTC_STATION;
 			/* Type in the low nibble, the tile graphics (layout) in the high one, so the 3D view can pick a model.
-			 * A NewGRF rail station or waypoint layout counts as the plain platform of its axis; airport tiles,
-			 * which have more graphics than fit, as 0. */
+			 * A NewGRF rail station or waypoint layout counts as the plain platform of its axis. Airport tiles have
+			 * more graphics than fit: their high four bits go in the high nibble of "extra", over the owner, which
+			 * for an airport is a company (below 16) or, once its company has gone, none: sent as 15. A NewGRF
+			 * airport tile counts as its substitute. */
 			const StationType type = GetStationType(t);
 			uint gfx = GetStationGfx(t);
-			if ((type == StationType::Rail || type == StationType::RailWaypoint) && gfx >= 8) gfx &= 1;
-			if (type == StationType::Airport || gfx > 15) gfx = 0;
-			detail = static_cast<uint8_t>(to_underlying(type) | (gfx << 4));
 			extra = owner();
+			if (type == StationType::Airport) {
+				if (gfx >= NEW_AIRPORTTILE_OFFSET) gfx = AirportTileSpec::Get(gfx)->grf_prop.subst_id;
+				if (gfx >= NEW_AIRPORTTILE_OFFSET) gfx = 0;
+				extra = static_cast<uint8_t>(std::min<uint>(extra, 15) | ((gfx >> 4) << 4));
+				gfx &= 15;
+			}
+			if ((type == StationType::Rail || type == StationType::RailWaypoint) && gfx >= 8) gfx &= 1;
+			if (gfx > 15) gfx = 0;
+			detail = static_cast<uint8_t>(to_underlying(type) | (gfx << 4));
 			break;
 		}
 		case TileType::Industry: {
@@ -576,6 +599,7 @@ void NetworkMqttPublishMap()
 					{"x1", TileX(t)}, {"y1", TileY(t)}, {"x2", TileX(other)}, {"y2", TileY(other)},
 					{"z", GetBridgeHeight(t)},
 					{"transport", to_underlying(GetTunnelBridgeTransportType(t))},
+					{"type", GetTunnelBridgeTransportType(t) == TransportType::Water ? 0 : GetBridgeType(t)},
 					{"owner", GetTileOwner(t).base()},
 				});
 			}
@@ -615,6 +639,10 @@ void NetworkMqttPublishMap()
 		{"planes", {"height", "class", "detail", "extra"}},
 		{"industry_gfx", true}, // industry tiles carry their tile graphics in "extra"
 		{"station_gfx", true}, // station tiles carry their tile graphics in the high nibble of "detail"
+		{"rail_signals", true}, // rail tiles with signals carry which are present in the high nibble of "extra"
+		{"signal_side_right", IsTrainSignalSideRight()},
+		{"water_gfx", true}, // ship depot and lock tiles carry their part and direction in "detail"
+		{"airport_gfx", true}, // airport tiles carry the high four bits of theirs in the high nibble of "extra"
 		{"towns", std::move(towns)},
 		{"industries", std::move(industries)},
 		{"industry_types", std::move(industry_types)},
