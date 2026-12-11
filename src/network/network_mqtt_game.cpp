@@ -520,7 +520,9 @@ static void MqttClassifyTile(TileIndex t, uint8_t &cls, uint8_t &detail, uint8_t
 		case TileType::House: {
 			cls = MTC_HOUSE;
 			HouseID id = GetHouseType(t);
-			extra = static_cast<uint8_t>(id);
+			/* A NewGRF house as the original house it substitutes, which the 3D view has a model of. */
+			const HouseID shown = id >= NEW_HOUSE_OFFSET ? HouseSpec::Get(id)->grf_prop.subst_id : id;
+			extra = static_cast<uint8_t>(shown < NEW_HOUSE_OFFSET ? shown : 0);
 			/* The population of a multi-tile house is on its northern part; share it over the parts. */
 			HouseID north = id;
 			GetHouseNorthPart(north);

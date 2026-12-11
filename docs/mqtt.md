@@ -110,7 +110,7 @@ Snapshots from before these fields were added lack them; there, those bits are 0
 | 8–11 | sea, coast, river, canal | | owner |
 | 12 | lock | part (bits 0–1: middle, lower, upper), direction uphill (bits 2–3) | owner |
 | 13 | ship depot | axis (bit 0), part (bit 1: north, south) | owner |
-| 14 | house | residents per tile | house type (low byte) |
+| 14 | house | residents per tile | house type; a NewGRF house as the original house it substitutes |
 | 15 | industry | industry type | tile graphics: the original industry tile drawn (for a NewGRF tile, the original tile it substitutes), 255 for none |
 | 16 | rail | track bits (X, Y, upper, lower, left, right), bit 6 signals | owner; with signals, which of the tile's four are present in the high nibble |
 | 17 | rail depot | entrance direction | owner |
@@ -202,7 +202,8 @@ file the option is hidden.
   slope. Coasts, rivers flowing down a slope and tunnel entrances have the sprite of their slope,
   unprojected onto the slope itself. Canals have dikes along the edges and corners without water
   next to them, as `DrawWaterEdges` draws them; rivers have OpenGFX's banks there the same way, on
-  the flat and down a slope.
+  the flat and down a slope, picked as OpenGFX does: river mouths at sea level, and in the arctic
+  four levels of snow as a river nears and passes the snow line.
 - **Rail and road.** Every combination of track pieces is composed as `DrawTrackBits` does (one
   combined sprite for a single piece or two parallel ones, else the junction ground with each piece
   over it); roads have grass verges, pavement for town roads, or snow above the snow line; level
@@ -210,8 +211,7 @@ file the option is hidden.
   rails are drawn over the road, as `DrawRoadOverlays` does, so track that leaves the road shows
   too. Signals stand where `DrawSignals` puts them (needs `rail_signals`), each with the sprite of
   its type, variant and light from `signal_data` (older snapshots: green electric block signals).
-  JGRPP's programmable signals are drawn as combo signals and no-entry signals as red block
-  signals, since OpenGFX has no sprites for them.
+  JGRPP's programmable and no-entry signals use JGRPP's own sprites (`media/baseset`).
 - **Trees.** Each tree is its fully grown sprite on two crossed upright quads with its transparent
   pixels kept; the tile's hash picks the layout of sprites and positions as `DrawTreeTileOverlay`
   does.
@@ -229,21 +229,26 @@ file the option is hidden.
 - **Bridges.** Each middle tile is the sprite of its piece (as `CalcBridgePiece` picks it) on
   three planes, with see-through parts kept: the deck, the railing behind it and the side below
   it, and the near railing in front. The ramps rise over the head tile, and pillars stand where the
-  bridge has them. Original rail and road bridges and aqueducts; NewGRF bridges keep a plain deck.
+  bridge has them. Original rail and road bridges and aqueducts; a bridge type only a NewGRF has
+  is drawn as a steel girder bridge, and a NewGRF that redraws an original type shows as the
+  original. NewGRF houses show as the original house they substitute (the snapshot sends that);
+  NewGRF objects keep a block, since there is nothing to stand in for them.
 
 Seen from afar, the coarser levels of detail use each texture's and model's mean colour, so the
 map looks the same as you zoom out. `mqtt-test/models/tile_models.py` makes the file, from the same
 OpenGFX checkout as the houses (it uses `house_models.py` for the model fitting). It reads the
 base set and the extra set (`ogfxe_extra.pnml`, for shores, airports, drive-through stops, road
 waypoints, signals, trams, canals, locks and river banks), placing each extra block where OpenTTD
-loads it (river banks are a NewGRF feature there, read from their `spriteset`s):
+loads it (river banks are a NewGRF feature there, read from their `spriteset`s), and JGRPP's
+programmable and no-entry signals from `media/baseset` (`progsignals.grf` is read with a small
+GRF decoder):
 
 ```bash
 python3 mqtt-test/models/tile_models.py /tmp/opengfx --preview /tmp/tile-preview
 ```
 
 The atlas is 4096×4096 (an 8-bit PNG and a mask marking transparent and company-coloured texels,
-about 1.1 MB together); the file is about 2.6 MB. Textures have 4 texels of border and the view
+about 1.2 MB together); the file is about 2.8 MB. Textures have 4 texels of border and the view
 uses at most three mipmap levels, so tiles do not bleed into their neighbours in the atlas.
 
 `run.sh` takes `MAP_BITS=<n>` to generate a 2ⁿ×2ⁿ map (generating 4096×4096 takes about three

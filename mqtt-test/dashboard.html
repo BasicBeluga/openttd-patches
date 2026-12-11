@@ -677,6 +677,11 @@ function waterEdges(w, x, y) {
   for (let k = 0; k < 4; k++) if ((wa & pair[k]) === pair[k] && !wet(x + diag[k][0], y + diag[k][1])) inner |= 1 << k;
   return [wa, inner];
 }
+/* Height of the lowest corner of tile (x, y), in levels. */
+function lowCorner(w, x, y) {
+  const H = w.height, SX = w.size_x, SY = w.size_y, at = (a, b) => H[Math.min(b, SY - 1) * SX + Math.min(a, SX - 1)];
+  return Math.min(at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1));
+}
 /* Name of the ground texture for tile i, as the game picks its ground sprite; null to keep the plain colour. */
 function groundKey(w, x, y, i) {
   const cls = w.cls[i], det = w.detail[i], ext = w.extra[i];
@@ -700,8 +705,14 @@ function groundKey(w, x, y, i) {
     }
     case C.RIVER: { // banks along the edges and corners without water (OpenGFX's), on the flat or down a slope
       const t = tilehOf(w, x, y), [wa, inner] = waterEdges(w, x, y), G = TM.ground[w.landscape];
-      if (t) return G['river' + t + 's' + wa] ? 'river' + t + 's' + wa : G['waterslope' + t] ? 'waterslope' + t : 'water';
-      return G['river' + wa + '_' + inner] ? 'river' + wa + '_' + inner : 'water';
+      /* OpenGFX's set of banks: a mouth at height 0; in the arctic, snow as the river nears the snow line. */
+      const z = lowCorner(w, x, y), sl = w.snow_line;
+      const snow = w.landscape === 1 && sl >= 0 ? (z > sl - 2) + (z > sl - 1) + (z > sl) + (z > sl + 1) : 0;
+      const v = snow ? 'abcd'[snow - 1] : z === 0 && !t ? 'm' : '';
+      const k = t ? t + 's' + wa : wa + '_' + inner;
+      if (G['river' + v + k]) return 'river' + v + k;
+      if (G['river' + k]) return 'river' + k;
+      return t && G['waterslope' + t] ? 'waterslope' + t : 'water';
     }
     case C.CANAL: { // dikes along the edges and corners without water, as the game draws them
       const [wa, inner] = waterEdges(w, x, y);
@@ -763,11 +774,14 @@ function industryModel(w, i) {
 }
 
 /* Which models a bridge has: [bridge type, transport] in TM.bridge_mid / bridge_head (aqueducts are type 13),
-   or null for NewGRF bridges and snapshots from before bridges carried their type. */
+   or null for snapshots from before bridges carried their type. */
 function bridgeKind(b) {
   if (!tmOn() || !opts.build || !b || !TM.bridge_mid) return null;
   if (b.transport === 2) return [13, 0];
-  return b.type !== undefined && b.type < 13 && b.transport < 2 ? [b.type, b.transport] : null;
+  if (b.type === undefined || b.transport >= 2) return null;
+  /* Bridge types past the original 13 exist only in NewGRFs, whose sprites the view lacks: a steel girder
+     bridge stands in. (A NewGRF that redraws one of the 13 shows as the original.) */
+  return [b.type < 13 ? b.type : 9, b.transport];
 }
 /* Ramp model of the bridge head on tile i, or -1. */
 function bridgeRamp(w, x, y, i) {
@@ -1005,9 +1019,9 @@ function buildMeshes(w, x0, y0, x1, y1) {
         const sd = w.signalData.has(i) ? w.signalData.get(i) : 0x0f;
         for (const [image, p, bit] of signalsOn(det & 63, w.signals.get(i))) {
           const kind = (sd >> (bit >= 2 ? 4 : 8)) & 15, variant = kind >> 3;
-          let type = kind & 7, green = (sd >> bit) & 1, pos = p;
-          if (type === 6) type = 3; // programmable: drawn as a combo signal (OpenGFX has no sprites for it)
-          if (type === 7) { type = 0; green = 0; pos ^= 1; } // no-entry: always red, on the other side, as a block signal
+          const type = kind & 7;
+          let green = (sd >> bit) & 1, pos = p;
+          if (type === 7) { green = 0; pos ^= 1; } // no-entry: always red, on the other side of the track
           const mi = TM.signals[w.landscape][((type * 2 + variant) * 8 + image) * 2 + green];
           if (mi === undefined || mi < 0) continue;
           const [gx, gy] = SIGNAL_XY[side][pos];

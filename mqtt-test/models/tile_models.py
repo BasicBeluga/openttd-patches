@@ -10,7 +10,7 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
   from the flat ground sprites (src/clear_cmd.cpp, src/table/clear_land.h). Each is unprojected onto the
   tile, so the 3D view lays it over the terrain whatever the slope. Shores, water on slopes and tunnel
   entrances are unprojected onto their slope instead; canals get the dikes DrawWaterEdges draws, rivers
-  the extra set's banks in the same places.
+  the extra set's banks in the same places (its plain, river-mouth and arctic snow sets).
 - Rail: every combination of the six track pieces on a flat tile, composed as DrawTrackBits does: one
   combined track and ballast sprite for one piece or two parallel ones, else the junction ground with each
   piece drawn over it. Level crossings for both axes, and a signal per type, variant, facing and light.
@@ -30,6 +30,7 @@ house_models.py; this makes the rest, picking sprites as OpenTTD's drawing code 
 
 Sprites come from the base set and the extra set (ogfxe_extra.pnml), whose blocks go where OpenTTD's
 Action 5 handling puts them (src/newgrf/newgrf_act5.cpp); river banks are NewGRF spritesets there.
+JGRPP's programmable and no-entry signals come from media/baseset (progsignals.grf, read by grf.py).
 
 The result is one JavaScript file with a texture atlas (an 8-bit PNG and a mask: transparent, opaque, or opaque
 in the company colour) and the ground texture coordinates and model triangles.
@@ -42,11 +43,13 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import grf  # noqa: E402
 import ogfx  # noqa: E402
 import house_models as hm  # noqa: E402
 
@@ -242,15 +245,24 @@ SHORE_OF_SLOPE = [0, 1, 2, 3, 4, 16, 6, 7, 8, 9, 17, 11, 12, 13, 14, 0, 0, 0, 0,
 # River banks are NewGRF canal-feature graphics in the extra set (WF_RIVERBANKS), not at a fixed sprite number:
 # put each climate's set here. Its layout is DrawWaterEdges': 12 sprites (4 edges, 4 outer corners, 4 inner
 # corners) for flat ground, then 12 more for each slope (SE, NE, SW, NW).
+# As switch_riverbank_climate picks them: river mouths (suffix m) at height 0, and in the arctic four levels of
+# snow on the banks (a, b, c, d) as a river nears and passes the snow line. Each set goes RIVERBANK_STEP apart.
 RIVERBANK_BASE = 1 << 20
-RIVERBANK_SETS = ('set_riverbank_temperate', 'set_riverbank_arctic', 'set_riverbank_tropical', 'set_riverbank_toyland')
+RIVERBANK_STEP = 64
+RIVERBANK_SETS = (
+	(('', 'set_riverbank_temperate'), ('m', 'set_rivermouth_temperate')),
+	(('', 'set_riverbank_arctic'), ('m', 'set_rivermouth_arctic'), ('a', 'set_riverbank_snow14'),
+		('b', 'set_riverbank_snow24'), ('c', 'set_riverbank_snow34'), ('d', 'set_riverbank_snow')),
+	(('', 'set_riverbank_tropical'), ('m', 'set_rivermouth_tropical')),
+	(('', 'set_riverbank_toyland'), ('m', 'set_rivermouth_toyland')))
 RIVER_SLOPE_EDGES = {6: 12, 12: 24, 3: 36, 9: 48}  # tileh: edges offset, as DrawRiverWater picks it
 
 
 def add_extra(table, extra, c, climate):
 	"""Put the extra set's sprites into a climate's sprite table where OpenTTD loads them."""
-	for n, sp in enumerate(extra.get('SPRITESETS', {}).get(RIVERBANK_SETS[climate], [])):
-		table[RIVERBANK_BASE + n] = sp
+	for v, (_, name) in enumerate(RIVERBANK_SETS[climate]):
+		for n, sp in enumerate(extra.get('SPRITESETS', {}).get(name, [])):
+			table[RIVERBANK_BASE + v * RIVERBANK_STEP + n] = sp
 	for kind, sprites in extra.items():
 		if kind == 'SPRITESETS':
 			continue
@@ -263,6 +275,34 @@ def add_extra(table, extra, c, climate):
 	for n, k in ORIGINAL_SHORES.items():
 		if c['SPR_ORIGINALSHORE_START'] + n in table:
 			table[c['SPR_SHORE_BASE'] + k] = table[c['SPR_ORIGINALSHORE_START'] + n]
+
+
+def add_jgrpp_signals(table, c, sheet_dir):
+	"""JGRPP's own signal sprites, which OpenGFX has no replacement for: programmable signals (progsignals.grf,
+	only as a GRF: decoded into a sheet in sheet_dir) and no-entry signals (extra_signals, PNG and NFO)."""
+	base = os.path.join(REPO, 'media', 'baseset')
+	nfo = os.path.join(base, 'extra_signals', 'extra_signals.nfo')
+	png = os.path.join(base, 'extra_signals', 'extra_signals.png')
+	for line in open(nfo):
+		f = line.split()
+		if len(f) >= 9 and f[0].isdigit() and f[1].endswith('.png'):
+			table[c['SPR_EXTRASIGNAL_BASE'] + int(f[0])] = ogfx.Sprite(png, *(int(v) for v in f[3:9]))
+	sprites = grf.read_v1(os.path.join(base, 'progsignals.grf'))
+	width = sum(img.shape[1] + 1 for img, _, _ in sprites if img is not None)
+	height = max(img.shape[0] for img, _, _ in sprites if img is not None)
+	sheet = np.zeros((height, width), np.uint8)
+	x = 0
+	path = os.path.join(sheet_dir, 'progsignals.png')
+	for n, (img, xo, yo) in enumerate(sprites):
+		if img is None:
+			continue
+		h, w = img.shape
+		sheet[:h, x:x + w] = img
+		table[c['SPR_PROGSIGNAL_BASE'] + n] = ogfx.Sprite(path, x, 0, w, h, xo, yo)
+		x += w + 1
+	im = Image.fromarray(sheet, 'P')
+	im.putpalette(Image.open(png).getpalette())  # OpenTTD's palette, as the base set's sheets have it
+	im.save(path)
 
 
 TRACK_X, TRACK_Y, TRACK_UPPER, TRACK_LOWER, TRACK_LEFT, TRACK_RIGHT = 1, 2, 4, 8, 16, 32
@@ -296,7 +336,7 @@ ROAD_OFFSETS = [0, 18, 17, 7, 16, 0, 10, 5, 15, 8, 1, 4, 9, 3, 6, 2]  # GetRoadS
 NUM_SLOPES = 19
 
 
-def build_ground(images, atlas, c, consts_arrays):
+def build_ground(images, atlas, c, consts_arrays, climate):
 	"""{name: corner uvs} for one climate, and {name: texture} for the mean colours."""
 	grass, snow, farmland, rough = consts_arrays
 	out, texs = {}, {}
@@ -345,21 +385,25 @@ def build_ground(images, atlas, c, consts_arrays):
 			[(base + 4 + k, 0) for k, m in enumerate((3, 6, 12, 9)) if not wa & m] +
 			[(base + 8 + k, 0) for k in range(4) if inner >> k & 1])
 	dikes = c['SPR_CANAL_DIKES_BASE']
-	banks = RIVERBANK_BASE in images.table
+	sets = [(v, RIVERBANK_BASE + k * RIVERBANK_STEP) for k, (v, _) in enumerate(RIVERBANK_SETS[climate])
+		if RIVERBANK_BASE + k * RIVERBANK_STEP in images.table]
 	for wa in range(16):
 		pairs = [k for k, m in enumerate((3, 6, 12, 9)) if wa & m == m]
 		for sub in range(1 << len(pairs)):
 			inner = sum(1 << k for j, k in enumerate(pairs) if sub >> j & 1)
 			put(f'canal{wa}_{inner}', [(c['SPR_FLAT_WATER_TILE'], 0)] + edges(dikes, wa, inner))
-			# Rivers: the same, with the extra set's banks. river0_0 would be a pond; flat water is the fallback.
-			if banks and wa:
-				put(f'river{wa}_{inner}', [(c['SPR_FLAT_WATER_TILE'], 0)] + edges(RIVERBANK_BASE, wa, inner))
-	# Banks of a river flowing down a slope (river{tileh}s{wa}; inner corners are left out there).
+			# Rivers: the same, with the extra set's banks (river<set>{wa}_{inner}). river0_0 would be a pond;
+			# flat water is the fallback.
+			for v, base in sets if wa else ():
+				put(f'river{v}{wa}_{inner}', [(c['SPR_FLAT_WATER_TILE'], 0)] + edges(base, wa, inner))
+	# Banks of a river flowing down a slope (river<set>{tileh}s{wa}; inner corners are left out there). A
+	# mouth is at height 0, so on the flat.
 	for tileh, name in ((9, 'SPR_WATER_SLOPE_Y_DOWN'), (3, 'SPR_WATER_SLOPE_X_UP'), (6, 'SPR_WATER_SLOPE_Y_UP'), (12, 'SPR_WATER_SLOPE_X_DOWN')):
-		for wa in range(16) if banks else ():
-			e = ground_entry_sloped(images, atlas, [(c[name], 0)] + edges(RIVERBANK_BASE + RIVER_SLOPE_EDGES[tileh], wa, 0), slope_corners(tileh))
-			if e is not None:
-				out[f'river{tileh}s{wa}'], texs[f'river{tileh}s{wa}'] = e
+		for v, base in sets:
+			for wa in range(16) if v != 'm' else ():
+				e = ground_entry_sloped(images, atlas, [(c[name], 0)] + edges(base + RIVER_SLOPE_EDGES[tileh], wa, 0), slope_corners(tileh))
+				if e is not None:
+					out[f'river{v}{tileh}s{wa}'], texs[f'river{v}{tileh}s{wa}'] = e
 	# Tunnel entrances (rail, road; by direction): the rear sprite on the slope, the portal's front over it as drawn
 	# at the tile's south corner. The tile rises towards the tunnel.
 	front_at = tuple(int(v) for v in hm.screen((15, 15, 0)))
@@ -772,10 +816,12 @@ def main():
 	args = ap.parse_args()
 
 	consts = hm.sprite_constants()
+	sheet_dir = tempfile.TemporaryDirectory()
 	tables = ogfx.load_climates(args.ogfx, os.path.join(REPO, 'src/table/landscape_sprite.h'))
 	for climate in range(4):
 		tables[climate] = dict(tables[climate])
 		add_extra(tables[climate], ogfx.load_extra(args.ogfx, climate), consts, climate)
+		add_jgrpp_signals(tables[climate], consts, sheet_dir.name)
 	images = {c: hm.SpriteImages(args.ogfx, tables[c]) for c in range(4)}
 	atlas = MaskedAtlas()
 	arrays = (array_values('src/table/clear_land.h', '_clear_land_sprites_grass', consts),
@@ -786,7 +832,7 @@ def main():
 	palette = None
 	ground, ground_colours = [], []
 	for climate in range(4):
-		g, texs = build_ground(images[climate], atlas, consts, arrays)
+		g, texs = build_ground(images[climate], atlas, consts, arrays, climate)
 		if palette is None:
 			palette = hm.merged_palette(next(iter(images[climate].sheets.values()))[1])
 		ground.append(g)
@@ -873,17 +919,22 @@ def main():
 			out.append(add_model(tris, None) if tris else -1)
 		return out
 	# Signals, upright, as DrawSingleSignal picks the sprite: by type (block, entry, exit, combo, path, one-way
-	# path), variant (electric, semaphore), facing (SignalOffsets: to SW, NE, SE, NW, E, W, S, N) and light
-	# (red, green). JGRPP's programmable and no-entry signals have sprites of their own, not in OpenGFX.
+	# path, programmable, no-entry), variant (electric, semaphore), facing (SignalOffsets: to SW, NE, SE, NW, E,
+	# W, S, N) and light (red, green). Programmable and no-entry signals are JGRPP's own sprites.
 	signals = []
 	for climate in range(4):
 		row = []
-		for kind in range(12):
+		for kind in range(16):
 			sig_type, variant = kind >> 1, kind & 1
 			for image in range(8):
 				for state in range(2):
-					base = consts['SPR_ORIGINAL_SIGNALS_BASE'] if sig_type == 0 and variant == 0 else consts['SPR_SIGNALS_BASE'] - 16
-					sid = base + sig_type * 16 + variant * 64 + image * 2 + state + (64 if sig_type >= 4 else 0)
+					if sig_type == 6:
+						sid = consts['SPR_PROGSIGNAL_BASE'] + (0 if variant else 16) + image * 2 + state
+					elif sig_type == 7:  # always red
+						sid = consts['SPR_EXTRASIGNAL_BASE'] + (0 if variant else 8) + image
+					else:
+						base = consts['SPR_ORIGINAL_SIGNALS_BASE'] if sig_type == 0 and variant == 0 else consts['SPR_SIGNALS_BASE'] - 16
+						sid = base + sig_type * 16 + variant * 64 + image * 2 + state + (64 if sig_type >= 4 else 0)
 					tris, col = tree_model(images[climate], atlas, sid, 0, {})
 					row.append(add_model(tris, None) if tris else -1)
 		signals.append(row)
