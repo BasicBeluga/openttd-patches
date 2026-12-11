@@ -42,7 +42,8 @@ jobs:
         echo "::endgroup::"
 
         echo "::group::Unpack OpenGFX"
-        unzip opengfx-all.zip
+        # Some windows-latest runner images have no unzip; 7-Zip is on all of them.
+        if command -v unzip >/dev/null; then unzip opengfx-all.zip; else 7z x opengfx-all.zip; fi
         echo "::endgroup::"
 
         rm -f opengfx-all.zip

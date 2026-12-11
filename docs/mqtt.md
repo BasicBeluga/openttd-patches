@@ -263,6 +263,13 @@ fee. The game books the fees as their own expense types (sharing cost and sharin
   `owner` and `station` (`-1` for track: trains pay per day on other companies' track), with the
   `station_name` and the amount `paid`. Vehicles pay at stations while loading there.
 
+Trains pay only for track, never at stations: each day, `economy.sharing_fee[0]` per 1000 tonnes of train
+for the time it ran on another company's track (default 100, so a 200-tonne passenger train pays about
+7,000 a year if it spends the whole year on another company's line). Trains may also use other companies'
+stations, waypoints and depots, and be bought in their depots. The script API supports all of this
+through ordinary commands, but `AIStation.IsValidStation` and the vehicle and station lists only cover
+the script's own company, so an AI finds other companies' lines from the map (see RailTestAI's open access).
+
 The per-route figures are counted by the bridge as fees are paid, while it is connected, and are not
 saved: fees paid before it connected are missing. They also differ slightly from the company totals,
 which the game books in whole money per small fee, rounding with one fractional remainder per company.
@@ -357,13 +364,42 @@ class MqttEcho extends GSController {
   (stops, depot, buses, adding buses to busy lines).
 - All the test AIs give non-stop orders, so their vehicles only stop at the stations in their orders,
   and on start convert any stopping orders left in a savegame to non-stop.
-- `ai/RailTestAI`: an original test AI for passenger rail with transfers. The largest town
-  becomes a hub; up to three towns 30 to 90 tiles away get a single-track line to it with
-  one train each. All hub platforms are joined into one station, so passengers change
-  trains there, and every rail station gets a feeder bus line to its town centre with the
-  stop joined to the station. Track follows its own A* path search (orthogonal steps, no
-  bridges or tunnels, level crossings over straight roads; a tile that fails to build is
-  avoided and the path searched again). It replaces feeder buses lost at level crossings.
+- `ai/RailTestAI`: an original test AI for passenger rail main lines. A line runs through a chain
+  of 3 to 5 towns roughly in a row: a terminus at each end, through stations between. It has 2, 3 or
+  4 parallel tracks (AI setting `tracks`; 0 picks by the towns' size), each worked one way: double
+  track (Up, Down); 3 tracks (Up fast, Down, Up slow); 4 tracks paired by use (Down fast, Up fast,
+  Down slow, Up slow). Through stations have a platform on every track, so trains not calling run
+  straight through; a terminus has dead-end platforms, a depot behind the first, and a ladder of
+  crossovers so a train arriving on any track can leave on any track going back.
+  - Signals: one-way path signals every 6 tiles on every track, entry and exit signals at every
+    through platform and terminus throat, and path signals as starters at terminus platforms.
+  - Services: local trains call everywhere; express trains, longer and faster, call at the ends and at
+    the largest town between (with two or more between). Where a direction has two tracks, a waypoint
+    outside each terminus keeps each service on its own fast or slow track. Trains are added while
+    passengers pile up (up to three per track), and lost ones replaced.
+  - A second line goes through a town of the first where it can, its station joined to the first
+    line's, so passengers change trains there. Every station gets a feeder bus line to its town
+    centre, its stop joined to the station.
+  - Lines are named `<A>-<B> Local` and `<A>-<B> Express` (groups), stations `<Town> Central`.
+  - Track follows a corridor search: one A* search per section moves a cross-section as wide as the
+    line, so the tracks stay parallel, inner tracks turning earlier than outer ones; turns need enough
+    straight run for every track to keep a tile between its curves. Where the way ahead is blocked
+    (water, a valley, another railway including its own first line, houses, a road junction) it
+    builds a set of parallel bridges, one per track, up to 12 tiles long, straight for a few tiles
+    either side. No tunnels; level crossings over straight roads; curves on flat land only. A station site needs a straight run-out
+    for all tracks. The whole line is planned and priced before anything is built; a tile that fails
+    to build is avoided and the section searched again, and a line that can't be finished is removed.
+  - Trains standing at the same tile outside a station at two monthly checks are logged as stuck
+    (`OTTD_ARGS="-d script=4"`).
+  - Open access: with rail infrastructure sharing on (`RAIL_SHARING=1`), once it has a line of its own
+    it runs a service on another company's line each year, up to 2 (`<A>-<B> Open Access`). It finds
+    other companies' rail depots on the map and follows their track (over bridges) to list the stations
+    in the order a train meets them, buys a train in that company's depot sized to its platforms, and
+    sends it non-stop to every station and back, serviced at that company's depots at both ends. A
+    second train follows once every train of the service made money in its last full year. It
+    pays the owner the rail sharing fee; with 3 rail companies every company pays and receives fees. A
+    service ends, and its trains are sold, if the line's owner goes or sharing is turned off.
+  - Its lines, stations and open access services are kept in the save, so it carries on from a loaded game.
 - `ai/FreightTestAI`: an original test AI for freight and production chains, using only the script
   API's view of industries, so it works with any industry set. For each freight cargo it pairs an
   industry that produces it with one 20 to 70 tiles away that accepts it, puts a truck stop at both,
@@ -429,9 +465,22 @@ Options for `run.sh`, as environment variables:
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
 - `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
   (default `symmetric`), set before the AIs start.
-- `RAIL_AI=1`: add a RailTestAI company after the bus AIs. On the sample map (seed 12345)
-  it builds a hub at Brenfingley with lines to Senley, Brenningpool Falls and Mardhattan,
-  giving one 7-station network with transfers.
+- `RAIL_AI=<n>`: add n RailTestAI companies after the bus AIs. `RAIL_TRACKS="<n> ..."` sets each
+  company's tracks per line in turn (2, 3, 4, or 0 for by town size; default 0). With rail AIs, scripts
+  get `script.script_max_opcode_till_suspend` 100000 (`SCRIPT_OPCODES`) so the corridor searches
+  take game weeks rather than months, and `station.station_spread` is 20 so interchange stations can
+  be joined. Planning takes game months: use `SPEED=0` to see the lines run. On the sample map (seed
+  12345), `RAIL_AI=3 RAIL_TRACKS="2 3 4" SPEED=0` gives, in 100 seconds, five lines: two double-track
+  lines out of Lontborough (to Mardhattan and to Dronfingfield), two 3-track lines meeting at
+  Breningwell (from Findington and from Tudingville) and a 4-track Lontborough - Brenfingley - Senley
+  line that crosses the first company's line and a river on sets of four bridges.
+- `RAIL_SHARING=1`: with `RAIL_AI`, turn on rail infrastructure sharing and
+  `economy.sharing_payment_in_debt`, so the rail companies run open access trains on each other's lines
+  and pay track fees (`RAIL_SHARING_FEE=<money per day per 1000 tonnes>`, default 25; at the game's
+  default of 100 most open access trains lose money). On the sample map with
+  `RAIL_AI=3 RAIL_TRACKS="2 3 4" RAIL_SHARING=1 SPEED=0` each company serves the other two's lines by
+  1995, every company pays and receives fees, and 5 of the 6 services make money (2 trains each); the
+  short 2-station Findington - Munthill City service does not.
 - `TIMETABLE=1`: the AI companies get automatic timetables. Companies 1 and 2 also get
   auto-separation; company 3 uses scheduled dispatch instead (`scheduled_dispatch 3`,
   sent three times during the run as it opens routes; `DISPATCH_DAYS=<period>`, default 30).
