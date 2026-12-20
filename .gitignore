@@ -14,6 +14,7 @@ docs/source/*
 /mqtt-test/newgrf/*
 !/mqtt-test/newgrf/firs.grf
 !/mqtt-test/newgrf/README.md
+!/mqtt-test/newgrf/*.tsv
 /mqtt-test/.map*.cfg
 /grf-pipeline/out
 /grf-pipeline/**/.merged.json

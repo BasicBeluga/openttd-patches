@@ -519,7 +519,15 @@ class MqttEcho extends GSController {
 - `green_co_1969.json`: a sample from a player's save (Green & Co., 14 Aug 1969, day length 20; three
   companies, 76 routes, 376 vehicles), recorded with `ALLOW_MISSING_NEWGRF=1` as its 92 NewGRFs were not
   available. Only the 1 Sep 1969 snapshot and the first days' vehicle events are kept
-  (`--until 1969-09-01`): after that its vehicles had stopped.
+  (`--until 1969-09-01`): after that its vehicles had stopped. Its NewGRFs can now be downloaded
+  (`newgrf/green_co_1969.tsv`, `NEWGRFS=green_co_1969`), so the save runs without `ALLOW_MISSING_NEWGRF`.
+- `fetch_newgrf.py [list]`: downloads the NewGRFs a save needs from BaNaNaS into `newgrf/bananas/`, at the
+  exact versions the save was played with. A list (`newgrf/<name>.tsv`) gives each NewGRF's GRF id and MD5,
+  as the server log prints them for a save whose NewGRFs are missing; BaNaNaS's CDN serves a version by that
+  pair over HTTPS, so the content server on TCP port 3978, which the cloud environment can't reach, isn't
+  needed. Each file is checked against its MD5, computed as OpenTTD does. `--groups vehicles,industries,economy`
+  fetches only those groups, `--list` shows what is already there. The files aren't committed: they are 55 MB
+  compressed (176 MB unpacked), and several aren't under the GPL (the list has each one's licence).
 - `preview/data.json`: the recording the GitHub Pages site replays (`.github/workflows/pages.yml`
   publishes `dashboard.html` in preview mode on each push to `jgrpp` that touches it). Preview mode
   can also be tried locally: `dashboard.html?replay=<url of a .json recording>`.
@@ -539,6 +547,8 @@ Options for `run.sh`, as environment variables:
   does, with the missing NewGRFs disabled, and without the error pause that a dedicated server can't
   leave. Clients can't join such a server, and vehicles, cargos and industries from the missing
   NewGRFs may stop working: the first monthly snapshot is the one to trust.
+- `NEWGRFS=<list>`: before starting, download the NewGRFs in `newgrf/<list>.tsv` with `fetch_newgrf.py`
+  (e.g. `NEWGRFS=green_co_1969 LOAD=<the Green & Co. save>`).
 - `SAVE_NAME=<name>`: name of the save written at the end (default `sample_map`).
 - `CARGODIST=<manual|asymmetric|symmetric>`: distribution type for passengers and mail
   (default `symmetric`), set before the AIs start.

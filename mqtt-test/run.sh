@@ -28,6 +28,9 @@
 # Set LOAD=<savegame> to resume a saved map (its AIs restart from the save) instead of generating one.
 #   A save paused when it was written is unpaused. Set ALLOW_MISSING_NEWGRF=1 to load one whose NewGRFs aren't all present
 #   (they are disabled, as in single player: vehicles and industries from them may stop working).
+# Set NEWGRFS=<list> to first download a save's NewGRFs from BaNaNaS, at its exact versions, with fetch_newgrf.py:
+#   <list> is a file in newgrf/ without .tsv, e.g. NEWGRFS=green_co_1969 LOAD=<the Green & Co. save>.
+#   Files already downloaded are checked, not fetched again.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OPENTTD="${OPENTTD:-$HERE/../build/openttd}"
@@ -48,6 +51,7 @@ if [ -n "$MAP_BITS" ]; then
   fi
   CFG_FILE="$VARIANT"
 fi
+if [ -n "$NEWGRFS" ]; then python3 "$HERE/fetch_newgrf.py" "$HERE/newgrf/$NEWGRFS.tsv"; fi
 if grep -q '^\[newgrf\]' "$HERE/$CFG_FILE" && [ -z "$(ls -A "$HERE/newgrf" 2>/dev/null)" ]; then
   echo "${CFG} needs NewGRFs in $HERE/newgrf/ (see the comment at the top of ${CFG})" >&2; exit 1
 fi
