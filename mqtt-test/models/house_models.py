@@ -19,7 +19,8 @@ the OpenGFX sheets, and turns it into a small textured model:
 2. Texture: every face of that shape that the game's camera sees is coloured by projecting it into
    the sprite, so its windows, doors and roof tiles land where the artist drew them; with several
    shapes, only from the pixels where that face is in front. A face the camera does not see (the
-   north-east and north-west walls) reuses the texture of the opposite face.
+   north-east and north-west walls) reuses the texture of the opposite face; so does a roof slope seen
+   at a grazing angle, which has few pixels in the sprite, when the slope across the ridge has more.
 3. Ground: the house's ground sprite (pavement, grass, the stadium pitch) is unprojected onto the tile.
 
 --preview also writes gallery.html: every model next to its sprite, from the game's view and the other
@@ -795,6 +796,19 @@ def build_model(row, images, atlas, multi=False):
 			if seen < 0.25:
 				src, _ = mirror_of(face, box)
 				light = 0.82
+			elif multi and n[2] > 0.3 and seen < GRAZING:
+				# A roof slope seen at a grazing angle has few pixels in the sprite, and stretching them blurs
+				# its tiles. Its mirror image across the building is usually the slope facing the camera: take
+				# that one's texture, shaded to the slope's own mean brightness in the sprite.
+				mirror, _ = mirror_of(face, box)
+				M = np.array(mirror, float)
+				m = np.cross(M[1] - M[0], M[-1] - M[0])
+				better = -(m / np.linalg.norm(m)) @ VIEW  # a reflection reverses the corners' order
+				if better >= seen * GRAZING_GAIN:
+					own, _ = face_texture(face, idx, origin, zbuf)
+					other, _ = face_texture(mirror, idx, origin, zbuf)
+					light = shade_ratio(own, other, pal)
+					src = mirror
 			key = tuple(map(tuple, np.round(src, 3)))
 			if key not in placed:
 				tex, uv = face_texture(src, idx, origin, zbuf)
@@ -808,6 +822,19 @@ def build_model(row, images, atlas, multi=False):
 			for k in range(1, len(verts) - 1):
 				tris += [verts[0], verts[k], verts[k + 1]]
 	return tris, info, roof
+
+
+GRAZING = 0.6  # a roof slope seen less face-on than this (normal against the view, 1 face-on) is grazing
+GRAZING_GAIN = 1.5  # and borrows its mirror's texture if that is seen this much more face-on
+
+
+def shade_ratio(own, other, pal):
+	"""The light that makes other's opaque texels as bright on average as own's, as the slope was drawn."""
+	rgb = merged_palette(pal).astype(float) @ np.array([0.3, 0.59, 0.11])
+	a, b = rgb[own[own != 0]], rgb[other[other != 0]]
+	if not len(a) or not len(b) or b.mean() <= 0:
+		return 0.82
+	return float(np.clip(a.mean() / b.mean(), 0.7, 1.2))  # past these, stray pixels (edge lines) skew it
 
 
 FOLIAGE_GREEN = 0.6  # share of green pixels that makes a tall part a tree, not a building

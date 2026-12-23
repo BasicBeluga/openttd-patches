@@ -185,7 +185,9 @@ the PNG sheets. Then:
 2. **Texture.** Each face the game's camera sees gets the sprite pixels it covers, so windows,
    doors and roof tiles stay where the artist drew them; where one part hides another, only the
    front one takes those pixels. The faces the game never shows (north-east and north-west) reuse
-   the opposite face, a little darker.
+   the opposite face, a little darker. A roof slope the game shows only at a grazing angle has
+   few pixels to stretch over it, so it takes the texture of the slope across the ridge, which
+   faces the camera, shaded to the grazing slope's own brightness in the sprite.
 3. **Ground.** The house's ground sprite (pavement, gardens, the stadium pitch) is unprojected
    onto the tile.
 
