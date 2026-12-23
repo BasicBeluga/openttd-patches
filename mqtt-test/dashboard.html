@@ -630,8 +630,9 @@ const opts = { build: true, trees: true, labels: true, owner: false, models: tru
 /* ---------- house models ---------- */
 /*
  * house_models.js (window.HOUSE_MODELS) has a textured model for each original house type and colour variant,
- * made from its OpenGFX sprite: a box with a flat, gabled or hipped roof fitted to the sprite's outline, with
- * the sprite unprojected onto its faces, and the house's ground sprite unprojected onto the tile.
+ * made from its OpenGFX sprite: a box with a flat, gabled, hipped or truncated roof fitted to the sprite's outline (or up
+ * to three, for the stadium, parks and the like; trees on crossed quads, whose atlas texels can be transparent),
+ * with the sprite unprojected onto its faces, and the house's ground sprite unprojected onto the tile.
  * Coordinates are the game's: x and y across the tile (16 to a tile), z up.
  */
 const HM = window.HOUSE_MODELS || null;

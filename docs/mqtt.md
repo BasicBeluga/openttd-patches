@@ -154,7 +154,7 @@ With `mqtt-test/house_models.js` next to it, the 3D view draws each original hou
 textured 3D model made from its [OpenGFX](https://github.com/OpenTTD/OpenGFX) sprite (OpenGFX
 is GPL v2, like OpenTTD), in all four climates and with the four colour variants the game picks
 per tile. "Detailed houses (OpenGFX)" in the side panel switches back to plain blocks; without
-the file the option is hidden. NewGRF houses (type 110 and up) stay blocks.
+the file the option is hidden. NewGRF houses get the model of the original house they substitute.
 
 `mqtt-test/models/house_models.py` makes the file:
 
@@ -171,12 +171,23 @@ It needs Python 3 with numpy and Pillow, and `cpp`. For each house type it reads
 recolouring, and from OpenGFX's `.pnml` files (read by `models/ogfx.py`) where that sprite is in
 the PNG sheets. Then:
 
-1. **Shape.** A box with a flat, gabled (ridge along x or y) or hipped roof. Its footprint, wall
-   height and ridge height are searched so that its outline, drawn with the game's projection,
-   best overlaps the sprite's opaque pixels (median overlap 0.88 intersection over union).
+1. **Shape.** A box with a flat, gabled (ridge along x or y), hipped or truncated roof. A
+   truncated roof slopes in from every wall to a flat top: a mansard, a flat roof with a pitched
+   edge, or, when the top shrinks to a point, a pyramid or spire. Its footprint, wall height, ridge
+   height and inset are searched so that its outline, drawn with the game's projection, best
+   overlaps the sprite's opaque pixels (median overlap 0.90 intersection over union). Roofs are
+   at most three units high per unit they step in (spires steeper), so a tall sprite is not
+   fitted as an A-frame tent. Sprites that are not one convex building get up to three boxes
+   fitted together when that is clearly better: the stadium's stands round its pitch, two tepees,
+   a hotel with a lower wing, a stepped office tower and its spire, the railings round the
+   shopping mall's car park. A tall part that is mostly green is a tree, drawn like the
+   view's other trees: on two crossed upright quads, with its outline kept.
 2. **Texture.** Each face the game's camera sees gets the sprite pixels it covers, so windows,
-   doors and roof tiles stay where the artist drew them. The faces the game never shows (north-east
-   and north-west) reuse the opposite face, a little darker.
+   doors and roof tiles stay where the artist drew them; where one part hides another, only the
+   front one takes those pixels. The faces the game never shows (north-east and north-west) reuse
+   the opposite face, a little darker. A roof slope the game shows only at a grazing angle has
+   few pixels to stretch over it, so it takes the texture of the slope across the ridge, which
+   faces the camera, shaded to the grazing slope's own brightness in the sprite.
 3. **Ground.** The house's ground sprite (pavement, gardens, the stadium pitch) is unprojected
    onto the tile.
 
@@ -185,9 +196,13 @@ across is about 2.45 pixels, so a model is 1/(16·√6) tiles per unit. The terr
 by the Height slider and the houses are not, so a house on a slope stands on a levelled
 foundation. The textures sit in one 8-bit PNG atlas (about 460 kB), drawn with nearest-texel
 sampling up close and mipmaps further away. Seen from afar, the blocks at the coarser levels of
-detail take each model's roof colour and height. Sprites that are not one convex building, such
-as parks, the stadium and some houses with two small buildings on a tile, fit less well (overlap
-0.4 to 0.6). `--preview` writes the atlas and each house's fit to a directory.
+detail take each model's roof colour and height. The weakest fits are the car-park railings
+(overlap 0.56 to 0.66) and two arctic office towers (0.72). Some shapes boxes cannot follow are
+only approximated: the toyland teapot is a low block, the stacked cubes of the modern office
+building a tower with a pyramid roof. `--preview` writes the atlas, each house's fit, and
+`gallery.html` to a directory: every model next to its sprite, from the game's view and the other
+three sides, worst fits first.
+`--houses 11,12,20-23` builds only those types, to try a change quickly.
 
 ### Textured land, trees, industries, stations, depots and objects from OpenGFX
 
