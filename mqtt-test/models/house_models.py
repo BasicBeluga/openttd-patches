@@ -9,11 +9,12 @@ For every original house type (0..109), this reads from OpenTTD's src/table/town
 each of its four colour variants draws when complete, with its 3D bounding box, finds that sprite in
 the OpenGFX sheets, and turns it into a small textured model:
 
-1. Shape: a box with a flat, gabled (ridge along x or y) or hipped roof, whose footprint, wall height
-   and ridge height are chosen so its outline, drawn with the game's projection, best covers the
-   sprite's opaque pixels. A sprite that is not one convex building (the stadium's stands, two tepees,
-   a park's trees over its lawn, railings round a car park) gets up to three such shapes, fitted
-   together, when that covers it clearly better. A tall part that is mostly green is a tree: it stands
+1. Shape: a box with a flat, gabled (ridge along x or y), hipped or truncated roof (a mansard, a flat
+   top with pitched edges, or a pyramid or spire), whose footprint, wall height, ridge height and inset
+   are chosen so its outline, drawn with the game's projection, best covers the sprite's opaque pixels.
+   A sprite that is not one convex building (the stadium's stands, two tepees, a park's trees over its
+   lawn, railings round a car park, a stepped tower) gets up to three such shapes, fitted together,
+   when that covers it clearly better. A tall part that is mostly green is a tree: it stands
    on two crossed upright quads with its outline kept, as tile_models.py draws trees.
 2. Texture: every face of that shape that the game's camera sees is coloured by projecting it into
    the sprite, so its windows, doors and roof tiles land where the artist drew them; with several
@@ -182,8 +183,12 @@ class SpriteImages:
 
 # ---------------------------------------------------------------- shapes
 
-def shape(kind, x0, x1, y0, y1, e, r):
-	"""Faces (lists of 3D points, counter-clockwise seen from outside) of a box from z=0 to e with a roof up to r."""
+def shape(kind, x0, x1, y0, y1, e, r, i=0):
+	"""Faces (lists of 3D points, counter-clockwise seen from outside) of a box from z=0 to e with a roof up to r.
+
+	Roofs: flat; gabled with the ridge along x (gx) or y (gy); hipped; or truncated (trunc), four slopes up to a
+	flat top inset i units from the walls: a mansard or a flat roof with a pitched edge, and a pyramid or spire
+	once the inset reaches the middle."""
 	B = [(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)]
 	T = [(x0, y0, e), (x1, y0, e), (x1, y1, e), (x0, y1, e)]
 	walls = [[B[1], B[2], T[2], T[1]],  # x = x1, facing +x (south-west)
@@ -201,6 +206,12 @@ def shape(kind, x0, x1, y0, y1, e, r):
 		R0, R1 = (xm, y0, r), (xm, y1, r)
 		return [walls[0], walls[1][:2] + [T[3], R1, T[2]], walls[2], walls[3][:2] + [T[1], R0, T[0]],
 			[T[1], T[2], R1, R0], [T[3], T[0], R0, R1]]
+	if kind == 'trunc':
+		ix, iy = min(i, (x1 - x0) / 2), min(i, (y1 - y0) / 2)
+		U = [(x0 + ix, y0 + iy, r), (x1 - ix, y0 + iy, r), (x1 - ix, y1 - iy, r), (x0 + ix, y1 - iy, r)]
+		faces = walls + [[T[1], T[2], U[2], U[1]], [T[2], T[3], U[3], U[2]], [T[3], T[0], U[0], U[3]],
+			[T[0], T[1], U[1], U[0]], [U[0], U[1], U[2], U[3]]]
+		return [f for f in (distinct(f) for f in faces) if len(f) >= 3]
 	if kind == 'hip':  # hipped, ridge along the longer side
 		h = min(x1 - x0, y1 - y0) / 2
 		if x1 - x0 >= y1 - y0:
@@ -209,6 +220,37 @@ def shape(kind, x0, x1, y0, y1, e, r):
 		R0, R1 = (xm, y0 + h, r), (xm, y1 - h, r)
 		return walls + [[T[1], T[2], R1, R0], [T[2], T[3], R1], [T[3], T[0], R0, R1], [T[0], T[1], R0]]
 	raise ValueError(kind)
+
+
+def distinct(face):
+	"""The face without repeated corners, which a pointed truncated roof has."""
+	out = []
+	for q in face:
+		if not out or q != out[-1]:
+			out.append(q)
+	if len(out) > 1 and out[0] == out[-1]:
+		out.pop()
+	return out
+
+
+def believable(p):
+	"""Whether a pitched roof is no steeper than a steep real one: else it is an A-frame tent or a leaning tower,
+	which fits a tall sprite's outline but not its look. A pointed truncated roof (a spire) may be steeper."""
+	kind, x0, x1, y0, y1, e, r, i = p
+	rise = r - e
+	if kind == 'flat' or rise <= 0:
+		return True
+	half = {'gx': (y1 - y0) / 2, 'gy': (x1 - x0) / 2}.get(kind, min(x1 - x0, y1 - y0) / 2)
+	if kind != 'trunc':
+		return rise <= ROOF_SLOPE * half
+	inset = min(i, half)
+	return inset > 0 and rise <= (SPIRE_SLOPE if i >= half else ROOF_SLOPE) * inset
+
+
+ROOF_SLOPE = 3  # a roof rises at most this much for each unit it steps in from the walls
+SPIRE_SLOPE = 12  # or this much, if it is a truncated roof that comes to a point
+BASIC_ROOFS = ('flat', 'gx', 'gy', 'hip')
+ROOFS = BASIC_ROOFS + ('trunc',)
 
 
 def silhouette(points, origin, w, h):
@@ -238,8 +280,9 @@ def convex_hull(pts):
 	return lower[:-1] + upper[:-1]
 
 
-def fit_shape(mask, origin, row):
-	"""The shape whose projected outline best matches the sprite's opaque pixels (by intersection over union)."""
+def fit_shape(mask, origin, row, kinds=BASIC_ROOFS):
+	"""The shape whose projected outline best matches the sprite's opaque pixels (by intersection over union),
+	with one of the roofs in kinds."""
 	h, w = mask.shape
 	area = mask.sum()
 	if area == 0:
@@ -249,10 +292,11 @@ def fit_shape(mask, origin, row):
 	def score(params):
 		if params in cache:
 			return cache[params]
-		kind, x0, x1, y0, y1, e, r = params
-		if x1 - x0 < 1 or y1 - y0 < 1 or e < 1:
+		if params[1] >= params[2] or params[3] >= params[4] or params[5] < 1 or params[7] < 0:
 			return -1
-		pts = [p for f in shape(kind, x0, x1, y0, y1, e, r) for p in f]
+		if 'trunc' in kinds and not believable(params):  # houses; tile_models.py keeps its fits as they were
+			return -1
+		pts = [p for f in shape(*params) for p in f]
 		sil = silhouette(pts, origin, w, h)
 		inter = np.logical_and(sil, mask).sum()
 		s = inter / (area + sil.sum() - inter)
@@ -265,21 +309,24 @@ def fit_shape(mask, origin, row):
 	top = origin[1] + np.argmax(mask.any(axis=1))
 	zmax = max(2, int(x0 + y0 - top) + 2)
 	best = None
-	for kind in ('flat', 'gx', 'gy', 'hip'):
+	for kind in kinds:
 		for e in range(1, zmax + 1, 2):
 			for r in ([e] if kind == 'flat' else range(e + 2, zmax + 1, 2)):
-				p = (kind, x0, x1, y0, y1, e, r)
-				s = score(p)
-				if best is None or s > best[0]:
-					best = (s, p)
+				for i in ((1, 2, 4, 8) if kind == 'trunc' else (0,)):
+					p = (kind, x0, x1, y0, y1, e, r, i)
+					s = score(p)
+					if best is None or s > best[0]:
+						best = (s, p)
 	# Refine by coordinate descent over every parameter, in steps of 1 unit.
 	for _ in range(6):
 		improved = False
-		for k in range(1, 7):
+		for k in range(1, 8):
 			for d in (-1, 1):
 				p = list(best[1])
 				p[k] += d
 				if k <= 4 and not (0 <= p[k] <= 16):
+					continue
+				if k == 7 and (best[1][0] != 'trunc' or p[7] < 1):
 					continue
 				if best[1][0] == 'flat' and k == 6:
 					continue
@@ -315,8 +362,9 @@ class PartFit:
 	a park's trees over its pond, two tepees. Shapes are the ones fit_shape uses, scored together by how well
 	the union of their outlines covers the sprite's opaque pixels."""
 
-	def __init__(self, mask, origin, row, green=None):
+	def __init__(self, mask, origin, row, green=None, kinds=BASIC_ROOFS):
 		self.mask, self.origin, self.area = mask, origin, mask.sum()
+		self.kinds = kinds
 		self.green = green  # pixels that are foliage-coloured: a thin part there is a tree, drawn on crossed quads
 		self.h, self.w = mask.shape
 		x0, x1, y0, y1 = row['dx'], row['dx'] + row['sx'], row['dy'], row['dy'] + row['sy']
@@ -327,11 +375,11 @@ class PartFit:
 
 	def sil(self, p):
 		if p not in self.sils:
-			kind, x0, x1, y0, y1, e, r = p
-			if x1 - x0 < 1 or y1 - y0 < 1 or e < 1:  # a roof no higher than the walls is flat, as in shape()
+			_, x0, x1, y0, y1, e, r, _ = p
+			if x1 - x0 < 1 or y1 - y0 < 1 or e < 1 or not believable(p):  # a roof no higher than the walls is flat, as in shape()
 				self.sils[p] = None
 			else:
-				pts = [q for f in shape(kind, x0, x1, y0, y1, e, r) for q in f]
+				pts = [q for f in shape(*p) for q in f]
 				self.sils[p] = silhouette(pts, self.origin, self.w, self.h)
 		return self.sils[p]
 
@@ -363,10 +411,11 @@ class PartFit:
 				if x1 - x0 < 2 or y1 - y0 < 2:
 					continue
 				e_top = max(1, int(round(x0 + y0 - T)))  # a flat roof's north corner on the top row
-				out.append(('flat', x0, x1, y0, y1, e_top, e_top))
-				for kind in ('gx', 'gy', 'hip'):
+				out.append(('flat', x0, x1, y0, y1, e_top, e_top, 0))
+				for kind in self.kinds[1:]:
 					for e in range(1, e_top, 2):
-						out.append((kind, x0, x1, y0, y1, e, e_top + 1))
+						for i in ((1, 3, 8) if kind == 'trunc' else (0,)):
+							out.append((kind, x0, x1, y0, y1, e, e_top + 1, i))
 		return out
 
 	def refine(self, parts, rounds=8, thin=2, max_e=None):
@@ -379,26 +428,29 @@ class PartFit:
 			improved = False
 			for i in range(len(parts)):
 				cands = []
-				for k in range(1, 7):
+				for k in range(1, 8):
 					for d in (-1, 1, -2, 2):
 						p = list(parts[i])
 						p[k] += d
+						if k == 7 and (p[0] != 'trunc' or p[7] < 1):
+							continue
 						if p[0] == 'flat':
 							if k == 6:
 								continue
 							p[6] = p[5]
 						cands.append(p)
-				for kind in ('flat', 'gx', 'gy', 'hip'):
+				for kind in self.kinds:
 					if kind != parts[i][0]:
 						p = list(parts[i])
 						p[0] = kind
 						p[6] = p[5] if kind == 'flat' else max(p[6], p[5] + 2)
+						p[7] = 2 if kind == 'trunc' else 0
 						cands.append(p)
 				for p in cands:
 					if not (bx0 <= p[1] <= p[2] - thin and p[2] <= bx1 and by0 <= p[3] <= p[4] - thin and p[4] <= by1 and 1 <= p[5] <= (max_e or self.zmax + 2) and p[6] <= (max_e or 999) + 4):
 						continue
 					trial = parts[:i] + [tuple(p)] + parts[i + 1:]
-					if not self.plausible(trial, i):
+					if self.sil(trial[i]) is None or not self.plausible(trial, i):
 						continue
 					s = self.score(trial)
 					if s > best + 1e-9:
@@ -410,7 +462,7 @@ class PartFit:
 	def plausible(self, parts, i):
 		"""Whether part i is a believable solid: the taller a part, the thicker it has to be, or else it is a
 		card that only looks right from the game's view. Trees (mostly green) are exempt."""
-		_, x0, x1, y0, y1, e, r = parts[i]
+		_, x0, x1, y0, y1, e, r, _ = parts[i]
 		thick, tall = min(x1 - x0, y1 - y0), max(e, r)
 		if thick >= (1 if tall <= WALL_HEIGHT else 2):
 			return True
@@ -464,7 +516,7 @@ class PartFit:
 			starts = self.starts(reg)
 			if not starts:
 				return None
-			sub = PartFit(reg, self.origin, dict(dx=self.bounds[0], dy=self.bounds[2], sx=self.bounds[1] - self.bounds[0], sy=self.bounds[3] - self.bounds[2]))
+			sub = PartFit(reg, self.origin, kinds=self.kinds, row=dict(dx=self.bounds[0], dy=self.bounds[2], sx=self.bounds[1] - self.bounds[0], sy=self.bounds[3] - self.bounds[2]))
 			parts.append(sub.refine([max(starts, key=lambda p: sub.score([p]))])[1][0])
 		return self.refine(parts)
 
@@ -484,14 +536,14 @@ class PartFit:
 		bx0, bx1, by0, by1 = self.bounds
 		starts = []
 		for e in range(1, min(self.zmax, WALL_HEIGHT) + 1):
-			starts += [('flat', bx0, bx0 + 1, by0, by1, e, e), ('flat', bx1 - 1, bx1, by0, by1, e, e),
-				('flat', bx0, bx1, by0, by0 + 1, e, e), ('flat', bx0, bx1, by1 - 1, by1, e, e)]
+			starts += [('flat', bx0, bx0 + 1, by0, by1, e, e, 0), ('flat', bx1 - 1, bx1, by0, by1, e, e, 0),
+				('flat', bx0, bx1, by0, by0 + 1, e, e, 0), ('flat', bx0, bx1, by1 - 1, by1, e, e, 0)]
 		return self.greedy([], starts, MAX_PARTS, thin=1, max_e=WALL_HEIGHT)
 
 	def on_slab(self):
 		"""A low slab over the whole tile (a park's lawn and pond), with parts on the rest of the sprite."""
 		bx0, bx1, by0, by1 = self.bounds
-		slab = max((('flat', bx0, bx1, by0, by1, e, e) for e in (1, 2, 3)), key=lambda p: self.score([p]))
+		slab = max((('flat', bx0, bx1, by0, by1, e, e, 0) for e in (1, 2, 3)), key=lambda p: self.score([p]))
 		parts, r = [slab], None
 		for _ in range(MAX_PARTS - 1):
 			r = self.add_part(parts) or r
@@ -500,19 +552,37 @@ class PartFit:
 			parts = r[1]
 		return r
 
+	def stacked(self, base):
+		"""Stepped towers: the lower block of the single fit, at a few heights, with parts on what rises above it
+		(a narrower tower, a spire). Each upper part stands on the ground inside the block, which hides its foot."""
+		kind, x0, x1, y0, y1, e, r, i = base
+		best = None
+		for k in (1, 2, 3, 4):
+			h = max(1, round(max(e, r) * k / 5))
+			parts = [('flat', x0, x1, y0, y1, h, h, 0)]
+			res = None
+			for _ in range(MAX_PARTS - 1):
+				res = self.add_part(parts) or res
+				if res is None or len(res[1]) == len(parts):
+					break
+				parts = res[1]
+			if res is not None and (best is None or res[0] > best[0]):
+				best = res
+		return best
+
 
 WALL_HEIGHT = 12  # fences and railings are no taller than this, in game units
 PART_COST = 0.08  # union overlap an extra part has to add to be worth it
 MAX_PARTS = 3
 
 
-def fit_parts(mask, origin, row, green=None):
+def fit_parts(mask, origin, row, green=None, kinds=ROOFS):
 	"""(overlap, [shape parameters]) for the sprite: one shape as fit_shape gives, or several if that fits it
 	clearly better."""
-	one = fit_shape(mask, origin, row)
+	one = fit_shape(mask, origin, row, kinds)
 	if one is None:
 		return None
-	pf = PartFit(mask, origin, row, green)
+	pf = PartFit(mask, origin, row, green, kinds)
 	cands = [(one[0], [one[1]])]
 	parts = [one[1]]
 	for _ in range(MAX_PARTS - 1):
@@ -521,7 +591,7 @@ def fit_parts(mask, origin, row, green=None):
 			break
 		cands.append(r)
 		parts = r[1]
-	for r in (pf.walls(), pf.on_slab()):
+	for r in (pf.walls(), pf.on_slab(), pf.stacked(one[1])):
 		if r is not None:
 			cands.append(r)
 	for erode in (0, 1, 2):
@@ -701,7 +771,8 @@ def build_model(row, images, atlas, multi=False):
 		return tris, info, roof
 	roof.clear()
 	score, parts = fit
-	info = dict(parts=[dict(kind=k, box=(x0, x1, y0, y1), e=e, r=r) for k, x0, x1, y0, y1, e, r in parts], iou=round(float(score), 3))
+	info = dict(parts=[dict(kind=k, box=(x0, x1, y0, y1), e=e, r=r, **({'inset': i} if k == 'trunc' else {}))
+		for k, x0, x1, y0, y1, e, r, i in parts], iou=round(float(score), 3))
 	if len(parts) == 1:
 		info.update(info['parts'][0])
 	trees = foliage_parts(parts, idx, pal, origin) if len(parts) > 1 else {}
@@ -780,7 +851,7 @@ def foliage_quads(own, idx, origin, parts, i, atlas, roof):
 	for j, p in enumerate(parts):  # standing on the highest other part whose top is under the foot
 		if j == i:
 			continue
-		_, x0, x1, y0, y1, e, _ = p
+		_, x0, x1, y0, y1, e, _, _ = p
 		gx, gy = (fy + e - fx / 2) / 2, (fy + e + fx / 2) / 2
 		if x0 <= gx <= x1 and y0 <= gy <= y1:
 			z = max(z, float(e))
@@ -891,7 +962,7 @@ def write_gallery(path, entries, models, atlas, palette, names):
 		tris = np.array(models[e['model']], float).reshape(-1, 6).tolist()
 		cells = [f'<img src="{png_uri(sprite_rgb(e["idx"], palette))}">'] + \
 			[f'<img src="{png_uri(render(tris, rgb, t, atlas_idx=atlas.img))}">' for t in range(4)]
-		parts = '<br>'.join(f'{p["kind"]} x {p["box"][0]}-{p["box"][1]} y {p["box"][2]}-{p["box"][3]} walls {p["e"]} roof {p["r"]}' for p in e['parts'])
+		parts = '<br>'.join(f'{p["kind"]} x {p["box"][0]}-{p["box"][1]} y {p["box"][2]}-{p["box"][3]} walls {p["e"]} roof {p["r"]}' + (f' inset {p["inset"]}' if 'inset' in p else '') for p in e['parts'])
 		iou = '' if e['iou'] is None else f'{e["iou"]:.3f}'
 		rows.append(f'<tr><th>{e["house"]} (0x{e["house"]:02X})<br>{names[e["house"]]}<br>{climate_names[e["climate"]]}, '
 			f'sprite {e["sprite"]}</th><td>{iou}</td><td class=p>{parts}</td>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>')
